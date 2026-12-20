@@ -19,7 +19,6 @@ use ashpd::{
     },
 };
 use async_trait::async_trait;
-use enumflags2::BitFlags;
 
 use metis_capture::CaptureOptions;
 use metis_protocol::{OutputInfo, RUDP_MAX_SUBSCRIBED_OUTPUTS};
@@ -93,12 +92,12 @@ impl SessionImpl for MetisScreencast {
 
 #[async_trait]
 impl ScreencastImpl for MetisScreencast {
-    fn available_source_types(&self) -> BitFlags<SourceType> {
-        SourceType::Monitor.into()
+    fn available_source_types(&self) -> SourceType {
+        SourceType::MONITOR
     }
 
-    fn available_cursor_mode(&self) -> BitFlags<CursorMode> {
-        CursorMode::Hidden | CursorMode::Embedded | CursorMode::Metadata
+    fn available_cursor_mode(&self) -> CursorMode {
+        CursorMode::HIDDEN | CursorMode::EMBEDDED | CursorMode::METADATA
     }
 
     async fn create_session(
@@ -125,6 +124,7 @@ impl ScreencastImpl for MetisScreencast {
 
     async fn select_sources(
         &self,
+        _token: HandleToken,
         session_token: HandleToken,
         _app_id: Option<MaybeAppID>,
         options: SelectSourcesOptions,
@@ -140,16 +140,16 @@ impl ScreencastImpl for MetisScreencast {
 
     async fn start_cast(
         &self,
+        _token: HandleToken,
         session_token: HandleToken,
         app_id: Option<MaybeAppID>,
         _window_identifier: Option<WindowIdentifierType>,
         _options: StartCastOptions,
     ) -> ashpd::backend::Result<Streams> {
         tracing::info!(?app_id, "portal screencast start");
-        let app_label = crate::consent::display_app_label(app_id.as_ref());
         if !crate::consent::request_capture_consent(
             crate::consent::CaptureKind::Screencast,
-            &app_label,
+            app_id.as_ref(),
         )
         .await
         {
@@ -213,7 +213,7 @@ impl ScreencastImpl for MetisScreencast {
             };
 
             let pw_stream = StreamBuilder::new(stream.node_id)
-                .source_type(SourceType::Monitor)
+                .source_type(SourceType::MONITOR)
                 .size((target.width as i32, target.height as i32))
                 .position((target.x, target.y))
                 .mapping_id(format!("metis:{idx}"))

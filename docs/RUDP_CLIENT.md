@@ -33,7 +33,8 @@ contract and verify against `metis-rudp-smoke` / Metis Viewer.
 |------|--------|
 | Transport | QUIC (Quinn) over **UDP** |
 | Default port | **7843** (configurable in `~/.config/metis/rudp.json` on the host) |
-| TLS | Host self-signed cert; client **TOFU**-pins SHA-256 fingerprint |
+| TLS | TLS 1.3 (QUIC). Host self-signed cert; client **TOFU**-pins SHA-256 fingerprint |
+| Key exchange | Host and reference client (`aws-lc-rs` provider) prefer hybrid post-quantum **X25519MLKEM768**; clients without it negotiate X25519 — no change required, but PQ-capable TLS stacks are recommended |
 | Auth | Local **PAM** username + password (allowlisted on host) |
 | Protocol version | `RUDP_PROTOCOL_VERSION` = **5** (`metis-protocol`) — mic uplink; hosts still accept Hello **3..=5** |
 | First-party Linux client | Metis Viewer → protocol **Metis Remote** |
@@ -109,9 +110,25 @@ client.
 Reject reasons (`snake_case`): `not_allowed`, `auth_failed`, `protocol`,
 `rate_limited`.
 
-The host **emits `rate_limited`** when a peer IP exceeds the auth failure budget
-(5 failures / 60s → 60s lockout) or when session/handshake caps are saturated.
-Clients should surface this distinctly from `auth_failed` and back off.
+A username that is not on the host allowlist still receives `AuthChallenge`
+and is then rejected with **`auth_failed`** (not `not_allowed`), so the allowlist
+cannot be enumerated. Hosts may still send `not_allowed` in future for other
+policy refusals; treat it like `auth_failed`.
+
+The host **emits `rate_limited`** when any auth budget is exhausted:
+
+- per peer — 5 failures / 60 s → 60 s lockout (IPv4 address, or the IPv6 `/64`);
+- per allowlisted username — 10 failures / 10 min → 5 min lockout from every peer
+  (sent after `AuthResponse`, with detail);
+- host-wide — 30 failures / 60 s across all peers;
+- session cap reached after a successful password check.
+
+When the handshake caps are full (8 in flight overall, 2 per peer) the host
+closes the connection with application reason `busy` instead. The whole
+handshake (control stream → `SessionOk`) must complete within **20 s**; send
+`AuthResponse` promptly after `AuthChallenge` (prompt for the password before
+connecting). Stalled handshakes count as failures. Clients should surface
+`rate_limited` distinctly from `auth_failed` and back off.
 
 **Session lock (host behaviour clients should know):**
 

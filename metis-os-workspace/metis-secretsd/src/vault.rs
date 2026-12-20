@@ -13,7 +13,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -95,8 +94,8 @@ impl Vault {
 
     /// PAM-check password, then unwrap / migrate / initialize the DEK.
     ///
-    /// CI may set `METIS_SECRETS_TEST_UNLOCK` to a passphrase that skips PAM
-    /// (never set in production sessions).
+    /// Debug builds honour `METIS_SECRETS_TEST_UNLOCK` (a passphrase that skips
+    /// PAM) for the oo7 smoke test; release builds ignore it.
     pub fn unlock_with_password(&mut self, password: &str) -> Result<(), VaultError> {
         if password.is_empty() {
             return Err(VaultError::AuthFailed);
@@ -130,7 +129,7 @@ impl Vault {
             legacy
         } else {
             let mut key = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut key);
+            getrandom::fill(&mut key).map_err(|_| VaultError::Crypto)?;
             let dek = MasterKey(key);
             write_wrap(&wrap_path, password, &dek)?;
             dek
@@ -225,8 +224,15 @@ impl Vault {
     }
 
     fn pam_check_password(password: &str) -> Result<(), VaultError> {
-        let pam_ok = match std::env::var("METIS_SECRETS_TEST_UNLOCK") {
-            Ok(expected) if !expected.is_empty() && expected == password => true,
+        // Debug builds only: a release (packaged) daemon must never let an
+        // environment variable stand in for the login password.
+        let test_unlock = if cfg!(debug_assertions) {
+            std::env::var("METIS_SECRETS_TEST_UNLOCK").ok()
+        } else {
+            None
+        };
+        let pam_ok = match test_unlock {
+            Some(expected) if !expected.is_empty() && expected == password => true,
             _ => {
                 let user = crate::pam_auth::current_username().ok_or(VaultError::AuthFailed)?;
                 let service = crate::pam_auth::pam_service();
@@ -419,14 +425,14 @@ fn derive_kek(password: &str, salt: &[u8]) -> Result<[u8; 32], VaultError> {
 
 fn write_wrap(path: &Path, password: &str, dek: &MasterKey) -> Result<(), VaultError> {
     let mut salt = [0u8; SALT_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
+    getrandom::fill(&mut salt).map_err(|_| VaultError::Crypto)?;
     let kek = derive_kek(password, &salt)?;
     let cipher = ChaCha20Poly1305::new_from_slice(&kek).map_err(|_| VaultError::Crypto)?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    getrandom::fill(&mut nonce_bytes).map_err(|_| VaultError::Crypto)?;
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, dek.0.as_ref())
+        .encrypt(&nonce, dek.0.as_ref())
         .map_err(|_| VaultError::Crypto)?;
     let mut out = Vec::with_capacity(4 + SALT_LEN + NONCE_LEN + ciphertext.len());
     out.extend_from_slice(WRAP_MAGIC);
@@ -442,12 +448,13 @@ fn unwrap_dek(path: &Path, password: &str) -> Result<MasterKey, VaultError> {
         return Err(VaultError::Corrupt);
     }
     let salt = &data[4..4 + SALT_LEN];
-    let nonce = Nonce::from_slice(&data[4 + SALT_LEN..4 + SALT_LEN + NONCE_LEN]);
+    let nonce = Nonce::try_from(&data[4 + SALT_LEN..4 + SALT_LEN + NONCE_LEN])
+        .map_err(|_| VaultError::Corrupt)?;
     let ct = &data[4 + SALT_LEN + NONCE_LEN..];
     let kek = derive_kek(password, salt)?;
     let cipher = ChaCha20Poly1305::new_from_slice(&kek).map_err(|_| VaultError::Crypto)?;
     let plain = cipher
-        .decrypt(nonce, ct)
+        .decrypt(&nonce, ct)
         .map_err(|_| VaultError::AuthFailed)?;
     if plain.len() != 32 {
         return Err(VaultError::Corrupt);
@@ -473,10 +480,10 @@ fn atomic_write_0600(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
 fn encrypt_file(path: &Path, key: &MasterKey, plain: &[u8]) -> Result<(), VaultError> {
     let cipher = ChaCha20Poly1305::new_from_slice(&key.0).map_err(|_| VaultError::Crypto)?;
     let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    getrandom::fill(&mut nonce_bytes).map_err(|_| VaultError::Crypto)?;
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, plain)
+        .encrypt(&nonce, plain)
         .map_err(|_| VaultError::Crypto)?;
     let mut out = Vec::with_capacity(4 + 12 + ciphertext.len());
     out.extend_from_slice(MAGIC);
@@ -490,10 +497,10 @@ fn decrypt_file(path: &Path, key: &MasterKey) -> Result<VaultFile, VaultError> {
     if data.len() < 4 + 12 + 16 || &data[..4] != MAGIC {
         return Err(VaultError::Corrupt);
     }
-    let nonce = Nonce::from_slice(&data[4..16]);
+    let nonce = Nonce::try_from(&data[4..16]).map_err(|_| VaultError::Corrupt)?;
     let cipher = ChaCha20Poly1305::new_from_slice(&key.0).map_err(|_| VaultError::Crypto)?;
     let plain = cipher
-        .decrypt(nonce, &data[16..])
+        .decrypt(&nonce, &data[16..])
         .map_err(|_| VaultError::Crypto)?;
     Ok(serde_json::from_slice(&plain)?)
 }
@@ -510,13 +517,37 @@ mod tests {
         ))
     }
 
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// On-disk compatibility: Argon2id KEK + ChaCha20-Poly1305 output must stay
+    /// byte-identical across crate upgrades, or existing vaults stop opening.
+    #[test]
+    fn crypto_known_answer() {
+        let kek = derive_kek("metis-kat-password", &[7u8; SALT_LEN]).unwrap();
+        let cipher = ChaCha20Poly1305::new_from_slice(&kek).unwrap();
+        let nonce_bytes = [9u8; NONCE_LEN];
+        let ct = cipher
+            .encrypt(&Nonce::from(nonce_bytes), b"metis vault".as_ref())
+            .unwrap();
+        assert_eq!(
+            hex(&kek),
+            "d12a97a274032fa7e31c186a9dd0b2509e5a348099925ca81450c9044eb25921"
+        );
+        assert_eq!(
+            hex(&ct),
+            "2405f5699d5e29aa72c614f69d062869c13874edf99e7f50edec24"
+        );
+    }
+
     #[test]
     fn wrap_round_trip_without_pam() {
         let dir = test_dir("wrap");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut dek = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut dek);
+        getrandom::fill(&mut dek).unwrap();
         let key = MasterKey(dek);
         let wrap = dir.join(WRAP_FILE);
         write_wrap(&wrap, "test-passphrase-not-pam", &key).unwrap();
@@ -605,7 +636,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        getrandom::fill(&mut raw).unwrap();
         let key_path = dir.join(KEY_FILE);
         {
             let mut opts = fs::OpenOptions::new();

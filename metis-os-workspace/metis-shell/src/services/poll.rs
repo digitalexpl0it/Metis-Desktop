@@ -309,28 +309,32 @@ fn spawn_bluetooth_dbus_watcher() {
                 use zbus::MessageStream;
                 use zbus::message::Type as MsgType;
 
-                let props_rule = match (|| -> zbus::Result<_> {
-                    Ok(MatchRule::builder()
-                        .msg_type(MsgType::Signal)
-                        .sender("org.bluez")?
-                        .interface("org.freedesktop.DBus.Properties")?
-                        .member("PropertiesChanged")?
-                        .build())
-                })() {
+                let props_rule = match MatchRule::builder()
+                    .msg_type(MsgType::Signal)
+                    .sender("org.bluez")
+                    .interface("org.freedesktop.DBus.Properties")
+                    .member("PropertiesChanged")
+                    .build()
+                {
                     Ok(r) => r,
                     Err(err) => {
                         tracing::debug!(%err, "bt dbus watcher: props match failed");
                         return;
                     }
                 };
-                let mut props =
-                    match MessageStream::for_match_rule(props_rule, &conn, Some(8)).await {
-                        Ok(s) => s,
-                        Err(err) => {
-                            tracing::debug!(%err, "bt dbus watcher: props subscribe failed");
-                            return;
-                        }
-                    };
+                let mut props = match MessageStream::for_match_rule(
+                    props_rule,
+                    &conn,
+                    std::num::NonZeroUsize::new(8),
+                )
+                .await
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::debug!(%err, "bt dbus watcher: props subscribe failed");
+                        return;
+                    }
+                };
 
                 let om = zbus::Proxy::new(
                     &conn,
@@ -420,28 +424,32 @@ fn spawn_upower_dbus_watcher() {
 
                 let mut device_added = proxy.receive_signal("DeviceAdded").await.ok();
                 let mut device_removed = proxy.receive_signal("DeviceRemoved").await.ok();
-                let props_rule = match (|| -> zbus::Result<_> {
-                    Ok(MatchRule::builder()
-                        .msg_type(MsgType::Signal)
-                        .sender("org.freedesktop.UPower")?
-                        .interface("org.freedesktop.DBus.Properties")?
-                        .member("PropertiesChanged")?
-                        .build())
-                })() {
+                let props_rule = match MatchRule::builder()
+                    .msg_type(MsgType::Signal)
+                    .sender("org.freedesktop.UPower")
+                    .interface("org.freedesktop.DBus.Properties")
+                    .member("PropertiesChanged")
+                    .build()
+                {
                     Ok(r) => r,
                     Err(err) => {
                         tracing::debug!(%err, "upower dbus watcher: props match failed");
                         return;
                     }
                 };
-                let mut props =
-                    match MessageStream::for_match_rule(props_rule, &conn, Some(8)).await {
-                        Ok(s) => s,
-                        Err(err) => {
-                            tracing::debug!(%err, "upower dbus watcher: props subscribe failed");
-                            return;
-                        }
-                    };
+                let mut props = match MessageStream::for_match_rule(
+                    props_rule,
+                    &conn,
+                    std::num::NonZeroUsize::new(8),
+                )
+                .await
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::debug!(%err, "upower dbus watcher: props subscribe failed");
+                        return;
+                    }
+                };
 
                 tracing::debug!("upower dbus watcher: subscribed");
                 loop {
@@ -1866,14 +1874,13 @@ async fn read_upower_bt_batteries_async() -> HashMap<String, DeviceBattery> {
     else {
         return map;
     };
-    let devices: Vec<zbus::zvariant::OwnedObjectPath> =
-        match proxy.call("EnumerateDevices", &()).await {
-            Ok(d) => d,
-            Err(err) => {
-                tracing::debug!(%err, "upower EnumerateDevices failed");
-                return map;
-            }
-        };
+    let devices: Vec<zbus::OwnedObjectPath> = match proxy.call("EnumerateDevices", &()).await {
+        Ok(d) => d,
+        Err(err) => {
+            tracing::debug!(%err, "upower EnumerateDevices failed");
+            return map;
+        }
+    };
     for path in devices {
         let path_str = path.as_str();
         let Some(idx) = path_str.find("_dev_") else {

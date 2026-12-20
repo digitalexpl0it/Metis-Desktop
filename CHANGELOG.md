@@ -7,6 +7,82 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+## [0.1.0.34] - 2026-12-20
+
+### Security
+
+- **Screen capture consent:** the portal no longer skips its screen-share
+  prompt for any app whose ID merely *contains* `metis-rdp-host`. A sandboxed
+  app could pick a matching Flatpak ID and record the screen silently. The
+  prompt is now skipped only for the running Metis RDP host process while remote
+  access is enabled. Flatpak and Snap apps are always asked.
+- **Mutter remote-desktop shim:** the `org.gnome.Mutter.ScreenCast` /
+  `RemoteDesktop` services, which provide screen streams, clipboard access and
+  input injection, now answer only gnome-remote-desktop running in your session
+  with remote access enabled. Each session is bound to the client that created it.
+- **Metis Remote (RUDP) logins:**
+  - Brute-force limits now group IPv6 addresses by `/64` and also apply per
+    allowlisted username and host-wide.
+  - A login must finish within 20 seconds, and one address can hold at most 2
+    pending logins, so stalled connections can no longer block everyone else.
+  - Usernames not on the allowlist get the same `auth_failed` reply as a wrong
+    password.
+  - The challenge nonce is random.
+  - Fixed a leak where each successful login permanently used up one pending-login
+    slot, so after 8 logins the host refused every new connection.
+- **Metis Remote TLS key:** `rudp/host.key` is written with owner-only permissions
+  from the start, and the `rudp/` folder is restricted to your user. Keys created
+  by older releases are tightened automatically.
+- **Native RDP host:** repeated wrong passwords now trigger an increasing delay
+  and a 60-second lockout. Connections require TLS (legacy RDP encryption is
+  disabled). New passwords must be at least 8 characters. Startup failures are
+  now reported instead of leaving a host that silently isn't listening.
+- **Desktop search:** `pdftotext` runs with memory and CPU limits, a page cap
+  and an output cap, and is killed on timeout. A crafted PDF in `~/Downloads`
+  can no longer exhaust memory or leave stuck processes behind.
+- **TLS:** Metis Remote and the shell's HTTPS clients now use `aws-lc-rs` with
+  hybrid post-quantum key exchange (X25519MLKEM768), because rustls deprecated
+  the `ring` backend. The RUDP client requires TLS 1.3.
+- **Dependencies:** `cargo update` across the workspace, plus the following
+  upgrades:
+  - zbus 6 / oo7 0.7 / ashpd 0.14 (clears the zvariant / zbus_names
+    advisories; portal backends now accept calls only from
+    `xdg-desktop-portal`);
+  - tantivy 0.27 (clears the unsound `lru` 0.12);
+  - Smithay `ac5991e`;
+  - RustCrypto `sha2` 0.11 / `argon2` 0.6 / `chacha20poly1305` 0.11.
+
+  A known-answer test proves the secrets vault can still read files written by
+  older releases. Vault and portal key material comes straight from the OS random
+  number generator.
+- **Other hardening:** Wasm desktop widgets get a table-size cap. The secrets
+  vault's test-only unlock variable is ignored by release builds.
+- **CI:** a daily scheduled `cargo deny check advisories` job flags new
+  RustSec advisories between pushes.
+
+### Changed
+
+- **Metis Remote client contract** (see `docs/RUDP_CLIENT.md`): hosts reply
+  `auth_failed` instead of `not_allowed` for usernames not on the allowlist,
+  send `rate_limited` for the new per-username and host-wide budgets, and drop
+  handshakes that take longer than 20 s. Clients must send `AuthResponse` right
+  after `AuthChallenge`.
+- **Search index:** an index written by an incompatible tantivy version, or a
+  corrupt index, is rebuilt automatically instead of breaking search.
+- **Compositor:** keyboard repeat is handled by the compositor for clients that
+  support `wl_seat` v10. Lock-screen and title text no longer go through
+  `rustybuzz` shaping, which lowers memory use.
+
+### Fixed
+
+- **Edge bar hover preview:** window thumbnails now refresh in the background
+  instead of on the shell's UI thread, so the dock icon stays clickable while a
+  preview is loading. A click also closes the preview immediately. The preview
+  keeps showing the last frame until a new one is ready instead of going blank,
+  and refreshes once per second instead of every 150 ms. The compositor limits
+  how often it re-renders each window's thumbnail and encodes the PNGs off the
+  render loop, which avoids slowdowns on hybrid-GPU laptops.
+
 ## [0.1.0.33] - 2026-11-22
 
 ### Added

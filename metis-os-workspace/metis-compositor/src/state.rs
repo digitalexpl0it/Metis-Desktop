@@ -278,6 +278,8 @@ pub struct MetisState {
     pub(crate) last_focused_window: Option<u32>,
     /// Window ids waiting for a GL thumbnail render (`window_thumb`).
     pub(crate) pending_window_thumbs: std::collections::VecDeque<u32>,
+    /// Last GL render per window thumb; rate-limits recaptures from hover peeks.
+    pub(crate) window_thumb_rendered_at: std::collections::HashMap<u32, std::time::Instant>,
     /// `(output, workspace)` pairs waiting for Task View shelf thumbnails.
     pub(crate) pending_workspace_thumbs: std::collections::VecDeque<(String, u32)>,
     /// Screenshot / screencast overlay windows elevated above ordinary clients.
@@ -644,6 +646,7 @@ impl MetisState {
             hover_cursor: None,
             last_focused_window: None,
             pending_window_thumbs: std::collections::VecDeque::new(),
+            window_thumb_rendered_at: std::collections::HashMap::new(),
             pending_workspace_thumbs: std::collections::VecDeque::new(),
             capture_overlay: crate::capture_overlay::CaptureOverlaySession::default(),
             screenshot_overlay: crate::screenshot_overlay::ScreenshotOverlaySession::default(),

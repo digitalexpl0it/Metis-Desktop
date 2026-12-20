@@ -3,18 +3,18 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use zbus::zvariant::{OwnedValue, Type};
+use zbus::{OwnedVariant, Type};
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct Identity {
     pub kind: String,
-    pub details: HashMap<String, OwnedValue>,
+    pub details: HashMap<String, OwnedVariant>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct Subject {
     pub kind: String,
-    pub details: HashMap<String, OwnedValue>,
+    pub details: HashMap<String, OwnedVariant>,
 }
 
 #[zbus::proxy(

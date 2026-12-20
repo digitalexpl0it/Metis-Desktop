@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zbus::fdo::RequestNameFlags;
 use zbus::interface;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use super::notifications::{BarNotification, NotificationKind, NotifyOutgoing};
 
@@ -60,7 +60,7 @@ impl NotifyServer {
         summary: String,
         body: String,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedValue>,
+        hints: HashMap<String, OwnedVariant>,
         expire_timeout: i32,
     ) -> u32 {
         let id = if replaces_id != 0 {
@@ -132,9 +132,9 @@ impl NotifyServer {
 
 /// Map the freedesktop `urgency` hint (byte: 0 low, 1 normal, 2 critical) to a
 /// Metis notification kind. Anything missing/odd is treated as a normal alert.
-fn urgency_kind(hints: &HashMap<String, OwnedValue>) -> NotificationKind {
+fn urgency_kind(hints: &HashMap<String, OwnedVariant>) -> NotificationKind {
     let urgency = hints.get("urgency").and_then(|v| match &**v {
-        Value::U8(b) => Some(*b),
+        Variant::U8(b) => Some(*b),
         _ => None,
     });
     match urgency {
@@ -155,10 +155,10 @@ fn parse_actions(actions: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Read a string-valued hint (handles both `Str` and `OwnedValue`-wrapped str).
-fn hint_str(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+/// Read a string-valued hint (handles both `Str` and `OwnedVariant`-wrapped str).
+fn hint_str(hints: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     hints.get(key).and_then(|v| match &**v {
-        Value::Str(s) => {
+        Variant::Str(s) => {
             let s = s.as_str();
             (!s.is_empty()).then(|| s.to_string())
         }
@@ -167,8 +167,8 @@ fn hint_str(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 }
 
 /// Read a bool-valued hint, defaulting to `false` when missing or wrong type.
-fn hint_bool(hints: &HashMap<String, OwnedValue>, key: &str) -> bool {
-    matches!(hints.get(key).map(|v| &**v), Some(Value::Bool(true)))
+fn hint_bool(hints: &HashMap<String, OwnedVariant>, key: &str) -> bool {
+    matches!(hints.get(key).map(|v| &**v), Some(Variant::Bool(true)))
 }
 
 /// Start the notification daemon on a background thread and return the receiver
@@ -236,12 +236,12 @@ async fn run(
         out_tx,
         next_id: AtomicU32::new(1),
     };
-    let conn = zbus::connection::Builder::session()?
-        .serve_at(NOTIFY_PATH, server)?
+    let conn = zbus::connection::Builder::session()
+        .serve_at(NOTIFY_PATH, server)
         .build()
         .await?;
 
-    let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+    let flags = RequestNameFlags::REPLACE_EXISTING | RequestNameFlags::ALLOW_REPLACEMENT;
     conn.request_name_with_flags(NOTIFY_IFACE, flags).await?;
     tracing::info!("notify: acquired org.freedesktop.Notifications");
 

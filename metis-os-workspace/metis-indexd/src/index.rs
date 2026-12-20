@@ -62,6 +62,16 @@ pub struct SearchIndex {
 /// slightly more frequent, which is fine for incremental updates.
 const WRITER_HEAP_BYTES: usize = 16_000_000;
 
+/// Errors where the on-disk index can't be used as-is but a fresh crawl would
+/// fix it (format version skew, corruption, schema drift).
+pub fn needs_rebuild(err: &tantivy::TantivyError) -> bool {
+    use tantivy::TantivyError as E;
+    matches!(
+        err,
+        E::IncompatibleIndex(_) | E::DataCorruption(_) | E::SchemaError(_) | E::DeserializeError(_)
+    )
+}
+
 impl SearchIndex {
     pub fn open(dir: &Path, tags: Arc<TagStore>, cfg: SearchConfig) -> tantivy::Result<Self> {
         std::fs::create_dir_all(dir)
@@ -478,7 +488,9 @@ impl SearchIndex {
         let searcher = self.searcher().ok()?;
         let term = Term::from_field_text(self.fields.path, path);
         let query = TermQuery::new(term, tantivy::schema::IndexRecordOption::Basic);
-        let top = searcher.search(&query, &TopDocs::with_limit(1)).ok()?;
+        let top = searcher
+            .search(&query, &TopDocs::with_limit(1).order_by_score())
+            .ok()?;
         let (_score, addr) = top.into_iter().next()?;
         let retrieved: TantivyDocument = searcher.doc(addr).ok()?;
         let size = retrieved
@@ -501,7 +513,9 @@ impl SearchIndex {
         let searcher = self.searcher().ok()?;
         let term = Term::from_field_text(self.fields.path, path);
         let query = TermQuery::new(term, tantivy::schema::IndexRecordOption::Basic);
-        let top = searcher.search(&query, &TopDocs::with_limit(1)).ok()?;
+        let top = searcher
+            .search(&query, &TopDocs::with_limit(1).order_by_score())
+            .ok()?;
         let (_score, addr) = top.into_iter().next()?;
         let retrieved: TantivyDocument = searcher.doc(addr).ok()?;
         retrieved
@@ -702,7 +716,7 @@ impl SearchIndex {
         }
 
         let query = BooleanQuery::new(clauses);
-        let top = searcher.search(&query, &TopDocs::with_limit(limit))?;
+        let top = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut hits = Vec::with_capacity(top.len());
         for (score, addr) in top {
             let retrieved: TantivyDocument = searcher.doc(addr)?;
@@ -889,6 +903,21 @@ mod tests {
     use metis_config::SearchConfig;
     use std::io::Write;
     use tempfile::{NamedTempFile, tempdir};
+
+    #[test]
+    fn rebuild_only_for_unusable_index_data() {
+        use tantivy::TantivyError as E;
+        assert!(needs_rebuild(&E::DataCorruption(
+            tantivy::error::DataCorruption::comment_only("bad segment")
+        )));
+        assert!(needs_rebuild(&E::SchemaError("field type changed".into())));
+        // Environmental failures must not wipe the cache.
+        assert!(!needs_rebuild(&E::Poisoned));
+        assert!(!needs_rebuild(&E::SystemError("no threads".into())));
+        assert!(!needs_rebuild(&E::IoError(Arc::new(
+            std::io::Error::other("disk full")
+        ))));
+    }
 
     #[test]
     fn index_and_query_roundtrip() {

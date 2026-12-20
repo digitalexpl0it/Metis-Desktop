@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use metis_config::{
     RudpIdentityMeta, ensure_rudp_dir, fingerprint_cert_der, host_cert_exists, rudp_host_cert_path,
-    rudp_host_key_path, save_rudp_identity_meta,
+    rudp_host_key_path, save_rudp_identity_meta, write_bytes_atomic, write_private_bytes_atomic,
 };
 use quinn::ServerConfig;
 use rcgen::{CertificateParams, KeyPair};
@@ -56,14 +56,11 @@ fn create_new() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>, Stri
     let key_pem = key.serialize_pem();
     let cert_path = rudp_host_cert_path();
     let key_path = rudp_host_key_path();
-    fs::write(&cert_path, &cert_pem).map_err(|e| format!("write {}: {e}", cert_path.display()))?;
-    fs::write(&key_path, &key_pem).map_err(|e| format!("write {}: {e}", key_path.display()))?;
-    // Restrict key permissions best-effort.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
-    }
+    // Key first: `host_cert_exists` gates reuse, so a crash in between regenerates.
+    write_private_bytes_atomic(&key_path, key_pem.as_bytes())
+        .map_err(|e| format!("write {}: {e}", key_path.display()))?;
+    write_bytes_atomic(&cert_path, cert_pem.as_bytes())
+        .map_err(|e| format!("write {}: {e}", cert_path.display()))?;
 
     let der = cert.der().to_vec();
     let fingerprint = fingerprint_cert_der(&der);
@@ -84,8 +81,9 @@ fn create_new() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>, Stri
 fn load_existing() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>, String), String> {
     let cert_pem =
         fs::read_to_string(rudp_host_cert_path()).map_err(|e| format!("read host.crt: {e}"))?;
-    let key_pem =
-        fs::read_to_string(rudp_host_key_path()).map_err(|e| format!("read host.key: {e}"))?;
+    let key_path = rudp_host_key_path();
+    tighten_key_permissions(&key_path)?;
+    let key_pem = fs::read_to_string(&key_path).map_err(|e| format!("read host.key: {e}"))?;
 
     let cert_der = pem_extract_der(&cert_pem, "CERTIFICATE")
         .ok_or_else(|| "host.crt: no CERTIFICATE block".to_string())?;
@@ -105,6 +103,25 @@ fn load_existing() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>, S
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
         fingerprint,
     ))
+}
+
+/// Keys written by older releases were `0644` (plain `fs::write` + best-effort
+/// chmod); force `0600` before use so they stop being readable by other users.
+fn tighten_key_permissions(key_path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(key_path)
+        .map_err(|e| format!("stat {}: {e}", key_path.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(key_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod 0600 {}: {e}", key_path.display()))?;
+        tracing::warn!(
+            path = %key_path.display(),
+            "rudp host: TLS key was readable by other users — restricted to 0600"
+        );
+    }
+    Ok(())
 }
 
 fn pem_extract_der(pem: &str, label: &str) -> Option<Vec<u8>> {

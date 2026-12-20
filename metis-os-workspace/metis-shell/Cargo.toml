@@ -25,8 +25,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 gtk4-layer-shell = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls-no-provider", "blocking"] }
-# ring (not reqwest's aws-lc default): smaller binaries, no C++ toolchain.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# aws-lc-rs: hybrid X25519+ML-KEM key exchange (rustls deprecated the ring provider).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 chrono-tz = "0.10"
 directories = "6"
@@ -45,9 +45,9 @@ rrule = "0.14.0"
 async-trait = "0.1.89"
 quick-xml = "0.42"
 url = "2.5.8"
-oo7 = { version = "0.6.0", default-features = false, features = ["tokio", "native_crypto"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 sysinfo = "0.39"
 nix = { version = "0.31", features = ["signal", "user"] }

@@ -49,22 +49,67 @@ pub fn display_app_label(app_id: Option<&ashpd::MaybeAppID>) -> String {
     }
 }
 
-fn trusted_rdp_host(app_label: &str) -> bool {
-    let lower = app_label.to_ascii_lowercase();
-    if !(lower.contains("metis-rdp-host") || lower.contains("io.metis.rdp")) {
-        return false;
-    }
-    // Settings → Remote access Metis native enable sets remote.json.enabled.
-    metis_config::load_remote_config().enabled
+/// Raw app id as reported by xdg-desktop-portal (empty for unsandboxed callers).
+fn raw_app_id(app_id: Option<&ashpd::MaybeAppID>) -> String {
+    app_id.map(ToString::to_string).unwrap_or_default()
 }
 
-/// Ask the user whether `app_label` may capture. Returns `true` when allowed.
-pub async fn request_capture_consent(kind: CaptureKind, app_label: &str) -> bool {
+/// App ids a sandbox cannot claim: xdg-desktop-portal reports an empty id for
+/// unsandboxed host processes, and Flatpak / Snap ids always contain a `.`.
+/// Matching is exact — a substring test lets `com.evil.metis-rdp-host` through.
+fn is_unsandboxed_rdp_caller(raw_app_id: &str) -> bool {
+    raw_app_id.is_empty() || raw_app_id == "metis-rdp-host"
+}
+
+/// `true` when `exe` (a `/proc/<pid>/exe` target) is the Metis RDP host binary.
+/// Tolerates the ` (deleted)` suffix the kernel adds after a package upgrade.
+fn is_rdp_host_exe(exe: &std::path::Path) -> bool {
+    exe.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches(" (deleted)"))
+        == Some("metis-rdp-host")
+}
+
+/// A live `metis-rdp-host` recorded by `metis-remote` in the private runtime dir.
+/// `/proc/<pid>/exe` is only readable for our own uid, so this also pins ownership.
+fn native_rdp_host_running() -> bool {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    let pid_file = std::path::Path::new(&runtime)
+        .join("metis")
+        .join("native-rdp.pid");
+    let Some(pid) = std::fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| is_rdp_host_exe(&exe))
+}
+
+/// Silent approval for the Metis native RDP host. Requires the user to have
+/// enabled remote access, an unsandboxed caller (sandboxed apps always prompt),
+/// and the RDP host process actually running. Unsandboxed same-uid processes
+/// can already reach the compositor capture IPC, so this grants no new access.
+fn trusted_rdp_host(raw_app_id: &str) -> bool {
+    is_unsandboxed_rdp_caller(raw_app_id)
+        && metis_config::load_remote_config().enabled
+        && native_rdp_host_running()
+}
+
+/// Ask the user whether the calling app may capture. Returns `true` when allowed.
+pub async fn request_capture_consent(
+    kind: CaptureKind,
+    app_id: Option<&ashpd::MaybeAppID>,
+) -> bool {
+    let app_label = display_app_label(app_id);
+    let app_label = app_label.as_str();
     if auto_approve_env() {
         tracing::debug!(?kind, app = %app_label, "capture consent auto-approved (env)");
         return true;
     }
-    if trusted_rdp_host(app_label) {
+    if trusted_rdp_host(&raw_app_id(app_id)) {
         tracing::debug!(
             ?kind,
             app = %app_label,
@@ -310,6 +355,27 @@ mod tests {
     #[test]
     fn display_label_fallback() {
         assert_eq!(display_app_label(None), "An application");
+    }
+
+    #[test]
+    fn rdp_trust_requires_exact_unsandboxable_id() {
+        assert!(is_unsandboxed_rdp_caller(""));
+        assert!(is_unsandboxed_rdp_caller("metis-rdp-host"));
+        assert!(!is_unsandboxed_rdp_caller("com.evil.metis-rdp-host"));
+        assert!(!is_unsandboxed_rdp_caller("io.metis.rdpx"));
+        assert!(!is_unsandboxed_rdp_caller("io.metis.RdpHost"));
+        assert!(!is_unsandboxed_rdp_caller("metis-rdp-host-evil"));
+    }
+
+    #[test]
+    fn rdp_host_exe_match() {
+        use std::path::Path;
+        assert!(is_rdp_host_exe(Path::new("/usr/bin/metis-rdp-host")));
+        assert!(is_rdp_host_exe(Path::new(
+            "/usr/bin/metis-rdp-host (deleted)"
+        )));
+        assert!(!is_rdp_host_exe(Path::new("/tmp/metis-rdp-host-evil")));
+        assert!(!is_rdp_host_exe(Path::new("/usr/bin/bash")));
     }
 
     #[test]

@@ -81,7 +81,6 @@ pub struct LockState {
     /// sampling at the same 500 ms cadence aliases into a harsh strobe).
     caret_on: bool,
     font: Option<Font>,
-    font_data: Option<Vec<u8>>,
     font_loaded: bool,
     /// Decoded background base textures keyed by `(width, height, config-sig)`.
     /// The raw texture is kept alongside the buffer so the blur shader can sample
@@ -115,7 +114,6 @@ impl LockState {
             clock_timer: None,
             caret_on: true,
             font: None,
-            font_data: None,
             font_loaded: false,
             bg_cache: HashMap::new(),
             text_cache: HashMap::new(),
@@ -462,10 +460,7 @@ impl MetisState {
             return Vec::new();
         }
         if !self.lock.font_loaded {
-            if let Some((font, data)) = crate::decoration::load_font_with_data() {
-                self.lock.font = Some(font);
-                self.lock.font_data = Some(data);
-            }
+            self.lock.font = crate::decoration::load_font();
             self.lock.font_loaded = true;
         }
 
@@ -645,11 +640,7 @@ impl MetisState {
         let key = text_key(text, px, color);
         if !self.lock.text_cache.contains_key(&key) {
             let font = self.lock.font.as_ref()?;
-            let (pixels, w, h) = if let Some(data) = self.lock.font_data.as_ref() {
-                crate::text_layout::rasterize_text_bidi(font, data, text, px, color)?
-            } else {
-                rasterize_text(font, text, px, color)?
-            };
+            let (pixels, w, h) = crate::text_layout::rasterize_text_bidi(font, text, px, color)?;
             let Ok(texture) =
                 renderer.import_memory(&pixels, Fourcc::Abgr8888, (w, h).into(), false)
             else {

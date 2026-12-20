@@ -10,11 +10,10 @@ use std::os::fd::AsRawFd;
 use ashpd::{
     MaybeAppID, PortalError,
     backend::{request::RequestImpl, secret::SecretImpl},
-    desktop::HandleToken,
+    desktop::{HandleToken, secret::RetrieveOptions},
 };
 use async_trait::async_trait;
-use rand::RngCore;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use metis_secrets::PORTAL_SECRET as KIND;
 
@@ -32,7 +31,8 @@ impl SecretImpl for MetisSecret {
         _token: HandleToken,
         app_id: MaybeAppID,
         fd: std::os::fd::OwnedFd,
-    ) -> Result<HashMap<String, OwnedValue>, PortalError> {
+        _options: RetrieveOptions,
+    ) -> Result<HashMap<String, OwnedVariant>, PortalError> {
         let account = {
             let s = app_id.to_string();
             if s.is_empty() { "unknown".into() } else { s }
@@ -43,7 +43,8 @@ impl SecretImpl for MetisSecret {
                 .ok_or_else(|| PortalError::Failed("stored portal secret is corrupt".into()))?,
             Ok(None) => {
                 let mut bytes = [0u8; 32];
-                rand::thread_rng().fill_bytes(&mut bytes);
+                getrandom::fill(&mut bytes)
+                    .map_err(|err| PortalError::Failed(format!("OS RNG unavailable: {err}")))?;
                 let encoded = to_hex(&bytes);
                 metis_secrets::store(&account, KIND, &encoded)
                     .await

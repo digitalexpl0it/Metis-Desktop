@@ -16,6 +16,9 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 pub const WASM_FUEL_PER_CALL: u64 = 5_000_000;
 /// Max linear memory (16 MiB).
 pub const WASM_MEMORY_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Max elements per table (wasmtime's default allows ~10M, i.e. tens of MiB of
+/// host memory outside the linear-memory cap).
+pub const WASM_TABLE_MAX_ELEMENTS: usize = 10_000;
 /// Max simultaneous instances (advisory; host enforces).
 pub const WASM_MAX_INSTANCES: usize = 32;
 
@@ -91,6 +94,7 @@ impl WidgetWasmInstance {
             .memory_size(WASM_MEMORY_MAX_BYTES)
             .memories(1)
             .tables(4)
+            .table_elements(WASM_TABLE_MAX_ELEMENTS)
             .instances(1)
             .build();
 

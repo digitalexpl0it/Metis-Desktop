@@ -7,7 +7,6 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result, anyhow};
 use ashpd::desktop::PersistMode;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
-use enumflags2::BitFlags;
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa::pod::Pod;
@@ -42,8 +41,8 @@ impl CaptureSession {
             .select_sources(
                 &session,
                 ashpd::desktop::screencast::SelectSourcesOptions::default()
-                    .set_sources(Some(BitFlags::from(SourceType::Monitor)))
-                    .set_cursor_mode(Some(CursorMode::Embedded))
+                    .set_sources(SourceType::MONITOR)
+                    .set_cursor_mode(CursorMode::EMBEDDED)
                     .set_persist_mode(Some(PersistMode::DoNot))
                     .set_multiple(Some(true)),
             )

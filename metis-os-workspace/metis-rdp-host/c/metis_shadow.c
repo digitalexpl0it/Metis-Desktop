@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <winpr/crt.h>
@@ -187,12 +188,84 @@ static int metis_secure_streq(const char* a, const char* b)
 	return diff;
 }
 
-static int metis_authenticate(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
-                              const char* user, const char* domain, const char* password)
+/*
+ * Online guessing throttle. The password is checked here rather than by PAM, so
+ * nothing else rate-limits it. Global (not per peer): the host serves a single
+ * user, and per-address budgets are trivially reset by rotating addresses.
+ */
+#define METIS_AUTH_MAX_FAILS 5
+#define METIS_AUTH_FAIL_WINDOW_S 60
+#define METIS_AUTH_LOCKOUT_S 60
+#define METIS_AUTH_BASE_DELAY_MS 400
+#define METIS_AUTH_MAX_DELAY_EXP 4 /* 400ms * 2^4 = 6.4s */
+
+static pthread_mutex_t g_auth_lock = PTHREAD_MUTEX_INITIALIZER;
+static time_t g_auth_fails[METIS_AUTH_MAX_FAILS];
+static size_t g_auth_fail_count = 0;
+static time_t g_auth_locked_until = 0;
+
+static time_t metis_monotonic_s(void)
 {
-	metisShadowSubsystem* sub = (metisShadowSubsystem*)subsystem;
-	(void)client;
-	(void)domain;
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return ts.tv_sec;
+}
+
+/* Drop failures older than the window. Caller holds g_auth_lock. */
+static void metis_auth_evict(time_t now)
+{
+	size_t kept = 0;
+	size_t i;
+	for (i = 0; i < g_auth_fail_count; i++)
+	{
+		if (now - g_auth_fails[i] < METIS_AUTH_FAIL_WINDOW_S)
+			g_auth_fails[kept++] = g_auth_fails[i];
+	}
+	g_auth_fail_count = kept;
+}
+
+static BOOL metis_auth_locked(void)
+{
+	BOOL locked;
+	pthread_mutex_lock(&g_auth_lock);
+	locked = g_auth_locked_until > metis_monotonic_s() ? TRUE : FALSE;
+	pthread_mutex_unlock(&g_auth_lock);
+	return locked;
+}
+
+/* Record a failure; returns the delay (ms) to apply before rejecting. */
+static unsigned metis_auth_record_failure(void)
+{
+	time_t now = metis_monotonic_s();
+	unsigned exp;
+	pthread_mutex_lock(&g_auth_lock);
+	metis_auth_evict(now);
+	if (g_auth_fail_count < METIS_AUTH_MAX_FAILS)
+		g_auth_fails[g_auth_fail_count++] = now;
+	exp = (unsigned)(g_auth_fail_count - 1);
+	if (g_auth_fail_count >= METIS_AUTH_MAX_FAILS)
+	{
+		g_auth_locked_until = now + METIS_AUTH_LOCKOUT_S;
+		g_auth_fail_count = 0;
+	}
+	pthread_mutex_unlock(&g_auth_lock);
+	if (exp > METIS_AUTH_MAX_DELAY_EXP)
+		exp = METIS_AUTH_MAX_DELAY_EXP;
+	return METIS_AUTH_BASE_DELAY_MS << exp;
+}
+
+static void metis_auth_record_success(void)
+{
+	pthread_mutex_lock(&g_auth_lock);
+	g_auth_fail_count = 0;
+	g_auth_locked_until = 0;
+	pthread_mutex_unlock(&g_auth_lock);
+}
+
+static int metis_credentials_match(const metisShadowSubsystem* sub, const char* user,
+                                   const char* password)
+{
 	/* Fail closed: an unset/empty configured password never authenticates. */
 	if (!sub || !sub->password || sub->password[0] == '\0')
 		return 0;
@@ -204,6 +277,28 @@ static int metis_authenticate(rdpShadowSubsystem* subsystem, rdpShadowClient* cl
 			return 0;
 	}
 	return metis_secure_streq(password, sub->password) == 0 ? 1 : 0;
+}
+
+static int metis_authenticate(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+                              const char* user, const char* domain, const char* password)
+{
+	metisShadowSubsystem* sub = (metisShadowSubsystem*)subsystem;
+	(void)client;
+	(void)domain;
+	/* Locked out: reject without comparing, so guesses during lockout learn nothing. */
+	if (metis_auth_locked())
+	{
+		Sleep(METIS_AUTH_BASE_DELAY_MS);
+		return 0;
+	}
+	if (metis_credentials_match(sub, user, password))
+	{
+		metis_auth_record_success();
+		return 1;
+	}
+	/* Runs on the connecting client's thread, so the delay only stalls that peer. */
+	Sleep(metis_auth_record_failure());
+	return 0;
 }
 
 /* Minimal field finder for rdp-layout.json produced by metis-rdp-host. */
@@ -651,6 +746,19 @@ int metis_rdp_server_run(const char* shm_path, const char* input_path, uint16_t 
 		shadow_server_free(g_server);
 		g_server = NULL;
 		return 2;
+	}
+
+	/* Legacy "RDP security" uses weak proprietary encryption without server
+	 * authentication, exposing the password to an on-path attacker. TLS only.
+	 * Peers copy these server settings when they connect, i.e. after start. */
+	if (!g_server->settings ||
+	    !freerdp_settings_set_bool(g_server->settings, FreeRDP_RdpSecurity, FALSE) ||
+	    !freerdp_settings_set_bool(g_server->settings, FreeRDP_TlsSecurity, TRUE))
+	{
+		shadow_server_uninit(g_server);
+		shadow_server_free(g_server);
+		g_server = NULL;
+		return 5;
 	}
 
 	status = shadow_server_start(g_server);

@@ -18,7 +18,6 @@ use ashpd::{
     desktop::HandleToken,
 };
 use async_trait::async_trait;
-use enumflags2::BitFlags;
 
 pub struct MetisBackground;
 
@@ -47,7 +46,7 @@ impl BackgroundImpl for MetisBackground {
         _app_id: MaybeAppID,
         _enable: bool,
         _commandline: Vec<String>,
-        _flags: BitFlags<AutoStartFlags>,
+        _flags: AutoStartFlags,
     ) -> Result<bool, PortalError> {
         Ok(false)
     }

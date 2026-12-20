@@ -11,6 +11,11 @@ use crate::categorize::{extension_of, guess_mime};
 
 const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(8);
 const PDF_STDOUT_CAP: usize = 8 * 1024 * 1024;
+/// Address-space ceiling for `pdftotext` (poppler needs a few hundred MiB on
+/// large scanned PDFs; beyond this it is treated as hostile).
+const PDFTOTEXT_MAX_ADDRESS_SPACE: libc::rlim_t = 1024 * 1024 * 1024;
+/// Only the first pages are indexed; bounds work on huge / crafted documents.
+const PDFTOTEXT_MAX_PAGES: &str = "300";
 
 pub trait Extractor: Send + Sync {
     fn can_handle(&self, path: &Path, mime: &str) -> bool;
@@ -255,34 +260,88 @@ fn decode_basic_entities(s: &str) -> String {
         .replace("&#39;", "'")
 }
 
-fn pdftotext_extract(path: &Path, max_chars: usize) -> Option<String> {
-    let path = path.to_path_buf();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+/// Resource limits for the `pdftotext` child. PDFs arrive unprompted (e.g.
+/// `~/Downloads`) and poppler parses them unsandboxed, so a hostile file must
+/// not be able to exhaust memory / CPU, write files, or outlive indexd.
+fn limit_pdftotext_child() -> std::io::Result<()> {
+    fn set(resource: libc::__rlimit_resource_t, limit: libc::rlim_t) -> std::io::Result<()> {
+        let rl = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: setrlimit is async-signal-safe and `rl` is a valid rlimit.
+        if unsafe { libc::setrlimit(resource, &rl) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    set(libc::RLIMIT_AS, PDFTOTEXT_MAX_ADDRESS_SPACE)?;
+    set(libc::RLIMIT_CPU, PDFTOTEXT_TIMEOUT.as_secs() + 2)?;
+    set(libc::RLIMIT_FSIZE, 0)?;
+    set(libc::RLIMIT_CORE, 0)?;
+    // SAFETY: prctl(PR_SET_PDEATHSIG) is async-signal-safe.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Run `pdftotext`, keeping at most [`PDF_STDOUT_CAP`] bytes of its output and
+/// killing it after [`PDFTOTEXT_TIMEOUT`]. `None` on spawn failure or timeout.
+fn run_pdftotext(path: &Path) -> Option<(Vec<u8>, bool)> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new("pdftotext");
+    cmd.args(["-q", "-enc", "UTF-8", "-l", PDFTOTEXT_MAX_PAGES])
+        .arg(path)
+        .arg("-")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: the hook only calls async-signal-safe libc functions.
+    unsafe {
+        cmd.pre_exec(limit_pdftotext_child);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    // Read on a thread so the deadline below holds even if pdftotext stalls.
+    let reader = std::thread::Builder::new()
         .name("metis-pdftotext".into())
         .spawn(move || {
-            let output = Command::new("pdftotext")
-                .args(["-q", "-enc", "UTF-8"])
-                .arg(&path)
-                .arg("-")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output();
-            let _ = tx.send(output);
-        })
-        .ok()?;
-
-    let output = match rx.recv_timeout(PDFTOTEXT_TIMEOUT) {
-        Ok(Ok(o)) => o,
-        Ok(Err(_)) | Err(_) => return None,
-    };
-    if !output.status.success() && output.stdout.is_empty() {
+            let mut buf = Vec::new();
+            let _ = stdout.take(PDF_STDOUT_CAP as u64).read_to_end(&mut buf);
+            buf
+        });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
         return None;
-    }
-    let mut buf = output.stdout;
-    if buf.len() > PDF_STDOUT_CAP {
-        buf.truncate(PDF_STDOUT_CAP);
+    };
+
+    let deadline = std::time::Instant::now() + PDFTOTEXT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            // Timed out, or waiting failed: kill and reap so no orphan lingers.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // Child is gone, so the pipe is closed (or the cap reached) and this returns.
+    let buf = reader.join().ok()?;
+    status.map(|s| (buf, s.success()))
+}
+
+fn pdftotext_extract(path: &Path, max_chars: usize) -> Option<String> {
+    let (buf, success) = run_pdftotext(path)?;
+    if !success && buf.is_empty() {
+        return None;
     }
     if looks_binary(&buf) {
         return None;
@@ -371,8 +430,20 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false)
         {
-            // Create a tiny PDF via printf if we can; otherwise skip content assert.
-            // Many systems lack a writer; soft-fail path already covered.
+            // Hand-written single-page PDF (no xref table; poppler reconstructs it).
+            let pdf = b"%PDF-1.4\n\
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R\
+/Resources<</Font<</F1 5 0 R>>>>>>endobj\n\
+4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 10 40 Td (MetisPdfProbe) Tj ET\nendstream endobj\n\
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n\
+trailer<</Root 1 0 R>>\n%%EOF\n";
+            let mut f = NamedTempFile::with_suffix(".pdf").unwrap();
+            f.write_all(pdf).unwrap();
+            // Runs under the rlimits / deadline; must still extract normally.
+            let body = extract_body(f.path(), 1_000_000, 1000, &extractors).unwrap_or_default();
+            assert!(body.contains("MetisPdfProbe"), "{body:?}");
         }
     }
 }

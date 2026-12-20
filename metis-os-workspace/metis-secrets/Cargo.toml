@@ -7,4 +7,4 @@ license.workspace = true
 description = "Credential storage for Metis via the freedesktop Secret Service (oo7)"
 
 [dependencies]
-oo7 = { version = "0.6.0", default-features = false, features = ["tokio", "native_crypto"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }

@@ -169,12 +169,16 @@ impl RudpSession {
 pub async fn connect(cfg: RudpClientConfig) -> Result<RudpSession, ClientError> {
     ensure_rustls_provider();
 
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = Arc::new(TofuVerifier {
         host_key: cfg.host_key.clone(),
         mode: cfg.tofu,
+        provider: provider.clone(),
         seen: std::sync::Mutex::new(None),
     });
-    let mut crypto = rustls::ClientConfig::builder()
+    let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| ClientError::msg(format!("tls config: {e}")))?
         .dangerous()
         .with_custom_certificate_verifier(verifier.clone())
         .with_no_client_auth();
@@ -557,7 +561,7 @@ async fn read_msg_timeout(
 }
 
 fn ensure_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn map_handshake_err(err: quinn::ConnectionError, verifier: &TofuVerifier) -> ClientError {
@@ -587,6 +591,7 @@ enum TofuSeen {
 struct TofuVerifier {
     host_key: String,
     mode: TofuMode,
+    provider: Arc<rustls::crypto::CryptoProvider>,
     seen: std::sync::Mutex<Option<TofuSeen>>,
 }
 
@@ -647,7 +652,7 @@ impl ServerCertVerifier for TofuVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &self.provider.signature_verification_algorithms,
         )
     }
 
@@ -661,12 +666,12 @@ impl ServerCertVerifier for TofuVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &self.provider.signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        self.provider
             .signature_verification_algorithms
             .supported_schemes()
     }

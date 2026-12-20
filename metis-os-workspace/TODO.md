@@ -330,6 +330,17 @@ Not all items are urgent; tick as capacity allows. Cross-links: [`SECURITY.md`](
       Smithay/`paste`, fontdue/rustybuzz, opus/`audiopus_sys`, and
       reed-solomon (`instant`/`lru`). Residual: shrink skips/ignores when those
       trees upgrade (cargo-deny 0.20 uses scopes, not warn/deny lints).
+- [x] **Dependency security hardening** (2026-12-20) — `cargo update`; rustls
+      on `aws-lc-rs` with hybrid post-quantum key exchange; zbus 6 / oo7 0.7 /
+      ashpd 0.14 (clears zvariant/zbus_names advisories; portal backends gain
+      caller authorization); tantivy 0.27 (clears `lru` 0.12 unsound) with
+      self-healing index on format skew; Smithay `ac5991e`; `rustybuzz` removed;
+      RustCrypto `sha2` 0.11 / `argon2` 0.6 / `chacha20poly1305` 0.11 with a
+      vault known-answer test; vault / portal key material straight from
+      `getrandom`; daily scheduled `cargo deny check advisories` in CI.
+      Remaining ignores carry their rationale in `deny.toml`: `paste`
+      (pixman), `ttf-parser` (fontdue), `audiopus_sys` (kept for distro
+      libopus), `instant` / `lru` 0.7 (RUDP FEC wire format), chrono.
 
 ---
 
@@ -1391,7 +1402,12 @@ strings, and lays out correctly for RTL scripts — without per-string rebuilds.
 - [x] **Numbers / dates / times** — chrono localized formatting behind
       `metis_i18n::format_*` / `format_pattern`.
 - [x] **RTL support** — GTK default direction; compositor lock text via
-      `unicode-bidi` + `rustybuzz` probe.
+      `unicode-bidi` visual order (the unused `rustybuzz` probe was removed in
+      the 2026-12 dependency hardening).
+- [ ] **Compositor text shaping** — lock screen / SSD titles rasterize per code
+      point with `fontdue` (no Arabic joining or ligatures). Move to
+      `harfrust` shaping + `skrifa` glyph outlines; that also drops the
+      unmaintained `ttf-parser` (RUSTSEC-2026-0192).
 - [x] **Fonts / CJK & complex scripts** — fontconfig + Noto CJK/Arabic fallbacks
       in decoration/lock font loader; documented in `docs/I18N.md`.
 

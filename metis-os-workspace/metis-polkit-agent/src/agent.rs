@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use zbus::OwnedVariant;
 use zbus::interface;
-use zbus::zvariant::OwnedValue;
 use zeroize::Zeroize;
 
 use crate::authority::{Identity, PolkitError};
@@ -184,7 +184,7 @@ fn identities_to_usernames(identities: &[Identity]) -> Vec<String> {
     names
 }
 
-fn owned_to_u32(val: &OwnedValue) -> Option<u32> {
+fn owned_to_u32(val: &OwnedVariant) -> Option<u32> {
     if let Ok(u) = u32::try_from(val) {
         return Some(u);
     }

@@ -1,6 +1,6 @@
 //! Parsed com.canonical.dbusmenu layouts for tray context menus.
 
-use zbus::zvariant::{Dict, OwnedValue, Structure, Value};
+use zbus::{Dict, OwnedVariant, Structure, Variant};
 
 use super::tray_dbus_types::MenuLayout;
 
@@ -56,11 +56,11 @@ pub fn parse_menu_layout(layout: MenuLayout) -> TrayMenu {
     }
 }
 
-fn parse_menu_item(value: &OwnedValue) -> Option<MenuItem> {
+fn parse_menu_item(value: &OwnedVariant) -> Option<MenuItem> {
     parse_menu_value(value)
 }
 
-fn parse_menu_value(value: &Value<'_>) -> Option<MenuItem> {
+fn parse_menu_value(value: &Variant<'_>) -> Option<MenuItem> {
     let structure = match value.downcast_ref::<Structure>() {
         Ok(s) => s,
         Err(_) => return None,
@@ -68,11 +68,11 @@ fn parse_menu_value(value: &Value<'_>) -> Option<MenuItem> {
     let mut fields = structure.fields().iter();
     let mut item = MenuItem::default();
 
-    if let Some(Value::I32(id)) = fields.next() {
+    if let Some(Variant::I32(id)) = fields.next() {
         item.id = *id;
     }
 
-    let Value::Dict(dict) = fields.next()? else {
+    let Variant::Dict(dict) = fields.next()? else {
         return Some(item);
     };
 
@@ -95,7 +95,7 @@ fn parse_menu_value(value: &Value<'_>) -> Option<MenuItem> {
         };
     }
 
-    if let Some(Value::Array(arr)) = fields.next() {
+    if let Some(Variant::Array(arr)) = fields.next() {
         for child in arr.iter() {
             if let Some(sub) = parse_menu_value(child) {
                 item.submenu.push(sub);
@@ -121,34 +121,34 @@ fn dict_bool(dict: &Dict<'_, '_>, key: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use crate::services::tray_dbus_types::SubMenuLayout;
 
     fn item_owned(
         id: i32,
-        props: HashMap<&'static str, Value<'static>>,
-        children: Vec<Value<'static>>,
-    ) -> OwnedValue {
-        OwnedValue::try_from(Value::new((id, props, children))).expect("menu item value")
+        props: HashMap<&'static str, Variant<'static>>,
+        children: Vec<Variant<'static>>,
+    ) -> OwnedVariant {
+        OwnedVariant::try_from(Variant::new((id, props, children))).expect("menu item value")
     }
 
     #[test]
     fn parse_menu_layout_strips_mnemonics_and_nested_items() {
         let mut quit_props = HashMap::new();
-        quit_props.insert("label", Value::from("_Quit"));
-        quit_props.insert("enabled", Value::from(true));
-        quit_props.insert("type", Value::from("standard"));
+        quit_props.insert("label", Variant::from("_Quit"));
+        quit_props.insert("enabled", Variant::from(true));
+        quit_props.insert("type", Variant::from("standard"));
 
         let mut sep_props = HashMap::new();
-        sep_props.insert("type", Value::from("separator"));
+        sep_props.insert("type", Variant::from("separator"));
 
         let mut parent_props = HashMap::new();
-        parent_props.insert("label", Value::from("_File"));
-        parent_props.insert("children-display", Value::from("submenu"));
+        parent_props.insert("label", Variant::from("_File"));
+        parent_props.insert("children-display", Variant::from("submenu"));
 
-        let quit_child = Value::new((2i32, quit_props, Vec::<Value<'static>>::new()));
-        let sep_child = Value::new((3i32, sep_props, Vec::<Value<'static>>::new()));
+        let quit_child = Variant::new((2i32, quit_props, Vec::<Variant<'static>>::new()));
+        let sep_child = Variant::new((3i32, sep_props, Vec::<Variant<'static>>::new()));
         let parent = item_owned(1, parent_props, vec![quit_child, sep_child]);
 
         let layout = MenuLayout {
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn parse_menu_layout_skips_non_structures() {
-        let junk = OwnedValue::try_from(Value::new("not-a-menu-item")).expect("string value");
+        let junk = OwnedVariant::try_from(Variant::new("not-a-menu-item")).expect("string value");
         let layout = MenuLayout {
             id: 7,
             fields: SubMenuLayout {

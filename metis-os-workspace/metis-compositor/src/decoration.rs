@@ -1762,11 +1762,6 @@ fn signature(windows: &[WindowDeco]) -> u64 {
 /// Load a UI font for titles: ask fontconfig, then fall back to common paths
 /// (including CJK / Arabic Noto families for Phase 8 locale coverage).
 pub(crate) fn load_font() -> Option<Font> {
-    load_font_with_data().map(|(font, _)| font)
-}
-
-/// Like [`load_font`], but also returns the raw TTF/OTF bytes for rustybuzz.
-pub(crate) fn load_font_with_data() -> Option<(Font, Vec<u8>)> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     for query in ["sans", "Noto Sans", "Noto Sans CJK", "Noto Sans Arabic"] {
         if let Ok(out) = std::process::Command::new("fc-match")
@@ -1794,10 +1789,10 @@ pub(crate) fn load_font_with_data() -> Option<(Font, Vec<u8>)> {
 
     for path in candidates {
         if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(font) = Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
+            && let Ok(font) = Font::from_bytes(bytes, fontdue::FontSettings::default())
         {
             tracing::info!(path = %path.display(), "decoration: loaded title font");
-            return Some((font, bytes));
+            return Some(font);
         }
     }
     tracing::warn!("decoration: no title font found; titles will be blank");

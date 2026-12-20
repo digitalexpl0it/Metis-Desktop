@@ -73,8 +73,10 @@ jobs:
           workspaces: metis-os-workspace -> target
           shared-key: ci-debian-13
 
+      # Pinned (same as security.yml) so a new cargo-deny release cannot change
+      # check semantics between pushes.
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        run: cargo install cargo-deny --locked --version 0.20.2
 
       - name: cargo deny
         run: cargo deny check

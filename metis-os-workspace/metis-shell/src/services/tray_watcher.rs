@@ -9,7 +9,7 @@ use tokio::time::{Duration, timeout};
 use zbus::fdo::RequestNameFlags;
 use zbus::interface;
 use zbus::proxy;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use super::tray::{TrayCommand, TrayEvent, TrayItem};
 use super::tray_dbus_types::{
@@ -32,12 +32,12 @@ pub async fn run(
         item_tx: item_tx.clone(),
     };
 
-    let conn = zbus::connection::Builder::session()?
-        .serve_at(WATCHER_PATH, watcher)?
+    let conn = zbus::connection::Builder::session()
+        .serve_at(WATCHER_PATH, watcher)
         .build()
         .await?;
 
-    let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+    let flags = RequestNameFlags::REPLACE_EXISTING | RequestNameFlags::ALLOW_REPLACEMENT;
     match conn.request_name_with_flags(WATCHER_NAME, flags).await {
         Ok(_) => tracing::info!("tray: acquired {WATCHER_NAME}"),
         Err(err) => {
@@ -216,14 +216,11 @@ impl WatcherService {
 async fn register_host(conn: &zbus::Connection) -> zbus::Result<()> {
     let pid = std::process::id();
     let host_name = format!("org.freedesktop.StatusNotifierHost-{pid}-metis-bar");
-    conn.request_name_with_flags(
-        host_name.as_str(),
-        RequestNameFlags::AllowReplacement.into(),
-    )
-    .await?;
+    conn.request_name_with_flags(host_name.as_str(), RequestNameFlags::ALLOW_REPLACEMENT)
+        .await?;
     let proxy = WatcherProxy::builder(conn)
-        .destination(WATCHER_NAME)?
-        .path(WATCHER_PATH)?
+        .destination(WATCHER_NAME)
+        .path(WATCHER_PATH)
         .build()
         .await?;
     proxy
@@ -254,9 +251,7 @@ async fn sync_registered_items(conn: &zbus::Connection, item_tx: &mpsc::Unbounde
 async fn watcher_proxy(conn: &zbus::Connection) -> Option<WatcherProxy<'_>> {
     WatcherProxy::builder(conn)
         .destination(WATCHER_NAME)
-        .ok()?
         .path(WATCHER_PATH)
-        .ok()?
         .build()
         .await
         .ok()
@@ -353,9 +348,7 @@ fn spawn_name_owner_listener(
 async fn fetch_item(conn: &zbus::Connection, parts: &ServiceParts) -> Option<TrayItem> {
     let props = PropertiesProxy::builder(conn)
         .destination(parts.bus_name.as_str())
-        .ok()?
         .path(parts.object_path.as_str())
-        .ok()?
         .build()
         .await
         .ok()?
@@ -402,9 +395,7 @@ const MENU_PROPS: &[&str] = &["label", "enabled", "visible", "type", "children-d
 async fn fetch_menu(conn: &zbus::Connection, bus_name: &str, menu_path: &str) -> Option<TrayMenu> {
     let proxy = DBusMenuProxy::builder(conn)
         .destination(bus_name)
-        .ok()?
         .path(menu_path)
-        .ok()?
         .build()
         .await
         .ok()?;
@@ -545,9 +536,7 @@ async fn dispatch_command(conn: &zbus::Connection, cmd: TrayCommand) -> Result<(
         } => {
             let proxy = DBusMenuProxy::builder(conn)
                 .destination(bus_name.as_str())
-                .map_err(|e| e.to_string())?
                 .path(menu_path.as_str())
-                .map_err(|e| e.to_string())?
                 .build()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -565,7 +554,7 @@ async fn dispatch_command(conn: &zbus::Connection, cmd: TrayCommand) -> Result<(
                 async move {
                     let ts = chrono::Utc::now().timestamp_millis();
                     proxy
-                        .event(target, "clicked", &Value::from(0i32), ts as u32)
+                        .event(target, "clicked", &Variant::from(0i32), ts as u32)
                         .await
                         .map_err(|e| e.to_string())
                 }
@@ -622,9 +611,7 @@ async fn dispatch_command(conn: &zbus::Connection, cmd: TrayCommand) -> Result<(
         } => {
             let proxy = StatusNotifierItemProxy::builder(conn)
                 .destination(bus_name.as_str())
-                .map_err(|e| e.to_string())?
                 .path(object_path.as_str())
-                .map_err(|e| e.to_string())?
                 .build()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -656,9 +643,7 @@ async fn dispatch_command(conn: &zbus::Connection, cmd: TrayCommand) -> Result<(
         } => {
             let proxy = StatusNotifierItemProxy::builder(conn)
                 .destination(bus_name.as_str())
-                .map_err(|e| e.to_string())?
                 .path(object_path.as_str())
-                .map_err(|e| e.to_string())?
                 .build()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -718,7 +703,7 @@ trait Watcher {
 #[proxy(interface = "org.freedesktop.DBus.Properties", assume_defaults = true)]
 trait Properties {
     #[zbus(name = "GetAll")]
-    fn get_all(&self, interface_name: &str) -> zbus::Result<HashMap<String, OwnedValue>>;
+    fn get_all(&self, interface_name: &str) -> zbus::Result<HashMap<String, OwnedVariant>>;
 }
 
 #[proxy(interface = "com.canonical.dbusmenu", assume_defaults = true)]
@@ -730,7 +715,13 @@ trait DBusMenu {
         recursion_depth: i32,
         property_names: &[&str],
     ) -> zbus::Result<MenuLayout>;
-    fn event(&self, id: i32, event_id: &str, data: &Value<'_>, timestamp: u32) -> zbus::Result<()>;
+    fn event(
+        &self,
+        id: i32,
+        event_id: &str,
+        data: &Variant<'_>,
+        timestamp: u32,
+    ) -> zbus::Result<()>;
 }
 
 #[proxy(interface = "org.kde.StatusNotifierItem", assume_defaults = true)]

@@ -5,7 +5,8 @@
 //! render each window's own surfaces into an offscreen buffer on the GL thread
 //! and write `$XDG_RUNTIME_DIR/metis/thumbs/{id}.png`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -19,6 +20,10 @@ use crate::state::MetisState;
 
 const MAX_EDGE_PX: i32 = 320;
 const MAX_QUEUE: usize = 24;
+/// Re-render a window's thumb at most this often. Each capture on a hybrid-GPU
+/// box forces the primary renderer and drops the render node's caches, so a
+/// hovering shell must not be able to request one per frame.
+const MIN_RECAPTURE: Duration = Duration::from_millis(400);
 
 pub fn thumb_dir() -> PathBuf {
     metis_protocol::runtime_dir().join("thumbs")
@@ -34,6 +39,14 @@ impl MetisState {
             return;
         }
         if self.windows.is_minimized(id) {
+            return;
+        }
+        if self
+            .window_thumb_rendered_at
+            .get(&id)
+            .is_some_and(|at| at.elapsed() < MIN_RECAPTURE)
+            && thumb_path(id).is_file()
+        {
             return;
         }
         let q = &mut self.pending_window_thumbs;
@@ -73,19 +86,61 @@ pub(crate) fn process_pending_window_thumbs(state: &mut MetisState, renderer: &m
     if ids.is_empty() {
         return;
     }
-    let _ = std::fs::create_dir_all(thumb_dir());
+    let now = Instant::now();
+    let mut encoded: Vec<(PathBuf, image::RgbaImage)> = Vec::with_capacity(ids.len());
     for id in ids {
-        if let Err(err) = render_window_thumb(state, renderer, id) {
-            tracing::debug!(id, %err, "window thumb capture failed");
+        match render_window_thumb(state, renderer, id) {
+            Ok(img) => {
+                state.window_thumb_rendered_at.insert(id, now);
+                encoded.push((thumb_path(id), img));
+            }
+            Err(err) => tracing::debug!(id, %err, "window thumb capture failed"),
         }
     }
+    let windows = &state.windows;
+    state
+        .window_thumb_rendered_at
+        .retain(|id, _| windows.get(*id).is_some());
+    if encoded.is_empty() {
+        return;
+    }
+    // PNG deflate is the slow half; keep it off the render loop.
+    let spawn = std::thread::Builder::new()
+        .name("metis-window-thumb".into())
+        .spawn(move || write_thumbs(encoded));
+    if let Err(err) = spawn {
+        tracing::warn!(%err, "window thumb encoder thread failed to start");
+    }
+}
+
+fn write_thumbs(thumbs: Vec<(PathBuf, image::RgbaImage)>) {
+    if let Err(err) = std::fs::create_dir_all(thumb_dir()) {
+        tracing::warn!(%err, "window thumb dir");
+        return;
+    }
+    for (path, img) in thumbs {
+        if let Err(err) = write_png_atomic(&path, &img) {
+            tracing::debug!(?path, %err, "window thumb write failed");
+        }
+    }
+}
+
+/// Readers poll these files; a rename keeps them from loading a half-written PNG.
+fn write_png_atomic(path: &Path, img: &image::RgbaImage) -> Result<(), String> {
+    let tmp = path.with_extension("png.tmp");
+    img.save_with_format(&tmp, image::ImageFormat::Png)
+        .map_err(|err| format!("png encode {tmp:?}: {err}"))?;
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename {tmp:?} -> {path:?}: {err}")
+    })
 }
 
 fn render_window_thumb(
     state: &mut MetisState,
     renderer: &mut GlesRenderer,
     id: u32,
-) -> Result<(), String> {
+) -> Result<image::RgbaImage, String> {
     if state.windows.is_minimized(id) {
         return Err("minimized".into());
     }
@@ -172,10 +227,6 @@ fn render_window_thumb(
         rgba.push(0);
     }
 
-    let path = thumb_path(id);
-    let img = image::RgbaImage::from_raw(out_w as u32, out_h as u32, rgba)
-        .ok_or_else(|| "rgba buffer size mismatch".to_string())?;
-    img.save(&path)
-        .map_err(|err| format!("png write {path:?}: {err}"))?;
-    Ok(())
+    image::RgbaImage::from_raw(out_w as u32, out_h as u32, rgba)
+        .ok_or_else(|| "rgba buffer size mismatch".to_string())
 }

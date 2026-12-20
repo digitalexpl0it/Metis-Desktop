@@ -337,4 +337,6 @@ impl PointerConstraintsHandler for MetisState {
     }
 }
 
+impl smithay::wayland::text_input::TextInputActivation for MetisState {}
+
 smithay::delegate_dispatch2!(MetisState);

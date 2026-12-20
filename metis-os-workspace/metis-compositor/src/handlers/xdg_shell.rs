@@ -356,6 +356,15 @@ impl XdgDecorationHandler for MetisState {
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         self.apply_xdg_decoration_request(toplevel, Some(DecorationMode::ClientSide));
     }
+
+    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
+        // The client withdrew its xdg-decoration object and is back to drawing
+        // its own frame; keeping Metis SSD would double-decorate it.
+        if let Some(id) = self.window_id_for_toplevel(&toplevel) {
+            self.windows.set_decoration_bound(id, false);
+            self.refresh_window_decoration_mode(id);
+        }
+    }
 }
 
 fn check_grab(

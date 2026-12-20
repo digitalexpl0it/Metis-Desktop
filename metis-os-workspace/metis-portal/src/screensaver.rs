@@ -199,16 +199,16 @@ impl PowerInhibitIface {
 pub async fn serve() -> zbus::Result<Connection> {
     let svc = InhibitService::new();
 
-    let conn = zbus::connection::Builder::session()?
+    let conn = zbus::connection::Builder::session()
         .serve_at(
             "/org/freedesktop/ScreenSaver",
             ScreenSaverIface { svc: svc.clone() },
-        )?
-        .serve_at("/ScreenSaver", ScreenSaverIface { svc: svc.clone() })?
+        )
+        .serve_at("/ScreenSaver", ScreenSaverIface { svc: svc.clone() })
         .serve_at(
             "/org/freedesktop/PowerManagement/Inhibit",
             PowerInhibitIface { svc: svc.clone() },
-        )?
+        )
         .build()
         .await?;
 

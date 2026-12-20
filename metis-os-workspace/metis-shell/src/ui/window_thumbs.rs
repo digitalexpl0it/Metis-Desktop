@@ -1,10 +1,12 @@
-//! Shared live thumbnails for Task View (window cards + workspace shelf).
+//! Shared live thumbnails for Task View (window cards + workspace shelf) and the
+//! edge-bar hover peek.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk;
+use gtk::glib;
 use gtk::prelude::*;
 use metis_protocol::{CompositorCommand, CompositorEvent, WindowInfo};
 
@@ -19,43 +21,94 @@ pub struct WorkspaceThumbSet {
 }
 
 /// Ask the compositor to refresh window thumbs, wait briefly for PNGs, load them.
+///
+/// Blocks the calling thread for up to ~0.5 s; the edge-bar peek uses
+/// [`refresh_window_thumbs_async`] instead. Previous PNGs are kept, so a slow
+/// capture yields the last frame rather than an empty card.
 pub fn load_window_thumbs(windows: &[WindowInfo]) -> Option<ThumbSet> {
     let ids: Vec<u32> = windows.iter().map(|w| w.id).collect();
     if ids.is_empty() {
         return None;
     }
+    request_window_thumbs_blocking(&ids, Duration::from_millis(450));
+    let set = cached_window_thumbs(&ids);
+    (!set.textures.is_empty()).then_some(set)
+}
 
-    let paths: Vec<PathBuf> = ids.iter().map(|id| thumb_path(*id)).collect();
-    for path in &paths {
-        let _ = std::fs::remove_file(path);
+/// Thumbs already on disk, without asking the compositor. Cheap enough for the
+/// GTK thread (each PNG is at most 320 px on the long edge).
+pub fn cached_window_thumbs(ids: &[u32]) -> ThumbSet {
+    let textures = ids
+        .iter()
+        .filter_map(|&id| load_png_texture(&thumb_path(id)).map(|tex| (id, tex)))
+        .collect();
+    ThumbSet { textures }
+}
+
+/// Request fresh thumbs and wait (bounded) until each PNG's mtime advances.
+/// Returns the ids whose file was rewritten. Never call on the GTK thread.
+pub fn request_window_thumbs_blocking(ids: &[u32], budget: Duration) -> Vec<u32> {
+    if ids.is_empty() {
+        return Vec::new();
     }
+    let before: Vec<(u32, PathBuf, Option<SystemTime>)> = ids
+        .iter()
+        .map(|&id| {
+            let path = thumb_path(id);
+            let mtime = file_mtime(&path);
+            (id, path, mtime)
+        })
+        .collect();
 
-    let _ = metis_protocol::send_compositor_command(&CompositorCommand::CaptureWindowThumbs {
-        ids: ids.clone(),
-    });
-
-    wait_for_files(&paths, Duration::from_millis(450));
-
-    if ids.iter().any(|id| !thumb_path(*id).is_file())
-        && let Ok(CompositorEvent::WindowThumbs { .. }) =
-            metis_protocol::send_compositor_command(&CompositorCommand::CaptureWindowThumbs {
-                ids: ids.clone(),
-            })
+    if let Err(err) =
+        metis_protocol::send_compositor_command(&CompositorCommand::CaptureWindowThumbs {
+            ids: ids.to_vec(),
+        })
     {
-        wait_for_files(&paths, Duration::from_millis(250));
+        tracing::debug!(%err, "window thumb capture request failed");
+        return Vec::new();
     }
 
-    let mut textures = HashMap::new();
-    for id in ids {
-        if let Some(tex) = load_png_texture(&thumb_path(id)) {
-            textures.insert(id, tex);
+    let is_fresh = |path: &Path, prev: Option<SystemTime>| match (file_mtime(path), prev) {
+        (Some(now), Some(prev)) => now > prev,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let deadline = Instant::now() + budget;
+    loop {
+        let fresh: Vec<u32> = before
+            .iter()
+            .filter(|(_, path, prev)| is_fresh(path, *prev))
+            .map(|(id, _, _)| *id)
+            .collect();
+        if fresh.len() == before.len() || Instant::now() >= deadline {
+            return fresh;
         }
+        std::thread::sleep(Duration::from_millis(25));
     }
-    if textures.is_empty() {
-        None
-    } else {
-        Some(ThumbSet { textures })
-    }
+}
+
+/// Refresh thumbs on a worker thread, then hand the rewritten ones to
+/// `on_ready` on the GTK main context. The GTK thread never waits on IPC or disk.
+pub fn refresh_window_thumbs_async(ids: Vec<u32>, on_ready: impl FnOnce(ThumbSet) + 'static) {
+    glib::spawn_future_local(async move {
+        let fresh = match gio::spawn_blocking(move || {
+            request_window_thumbs_blocking(&ids, Duration::from_millis(600))
+        })
+        .await
+        {
+            Ok(fresh) => fresh,
+            Err(_) => {
+                tracing::warn!("window thumb worker panicked");
+                Vec::new()
+            }
+        };
+        on_ready(cached_window_thumbs(&fresh));
+    });
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Live mini-desktop PNGs for the Task View shelf.

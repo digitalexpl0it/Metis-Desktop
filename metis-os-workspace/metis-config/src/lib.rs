@@ -570,7 +570,7 @@ pub use outputs::{
     minutes_to_hhmm, night_light_effective, output_prefs, outputs_config_path, parse_hhmm,
     parse_schedule_input, save_outputs_config, schedule_half_hour_presets,
 };
-pub use persist::{write_bytes_atomic, write_json_atomic};
+pub use persist::{write_bytes_atomic, write_json_atomic, write_private_bytes_atomic};
 pub use power::{
     LidCloseAction, PowerConfig, PowerProfile, load_power_config, power_config_path,
     save_power_config,

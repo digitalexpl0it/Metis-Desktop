@@ -3,6 +3,7 @@
 //! GRD refuses to bind RDP port 3389 until both `org.gnome.Mutter.RemoteDesktop`
 //! and `org.gnome.Mutter.ScreenCast` are available on the session bus.
 
+mod caller;
 pub mod clipboard;
 mod eis;
 
@@ -10,12 +11,14 @@ use std::collections::HashMap;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use zbus::zvariant::OwnedFd;
+use zbus::OwnedFd;
 
 use ashpd::PortalError;
 use zbus::fdo;
 use zbus::interface;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::message::Header;
+use zbus::names::OwnedUniqueName;
+use zbus::{OwnedObjectPath, Variant};
 
 use metis_capture::CaptureOptions;
 
@@ -90,7 +93,11 @@ impl RemoteDesktopRoot {
         1 | 2 | 4
     }
 
-    async fn create_session(&self) -> fdo::Result<OwnedObjectPath> {
+    async fn create_session(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedObjectPath> {
+        let owner = caller::authorize_session_owner(&self.conn, &header).await?;
         let id = self.hub.alloc_session_id();
         let path = format!("{REMOTE_DESKTOP_PATH}/Session/{id}");
         let session_id = format!("metis-rd-{id}");
@@ -111,6 +118,7 @@ impl RemoteDesktopRoot {
             _path: path.clone(),
             started: false,
             clipboard,
+            owner,
         };
         self.conn
             .object_server()
@@ -128,6 +136,7 @@ struct RemoteDesktopSession {
     _path: String,
     started: bool,
     clipboard: clipboard::ClipboardSession,
+    owner: OwnedUniqueName,
 }
 
 #[interface(name = "org.gnome.Mutter.RemoteDesktop.Session")]
@@ -147,18 +156,25 @@ impl RemoteDesktopSession {
         false
     }
 
-    async fn start(&mut self) -> fdo::Result<()> {
+    async fn start(&mut self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.started = true;
         Ok(())
     }
 
-    async fn stop(&mut self) -> fdo::Result<()> {
+    async fn stop(&mut self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.started = false;
         Ok(())
     }
 
     #[zbus(name = "EnableClipboard")]
-    async fn enable_clipboard(&mut self, options: HashMap<&str, Value<'_>>) -> fdo::Result<()> {
+    async fn enable_clipboard(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        options: HashMap<&str, Variant<'_>>,
+    ) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard
             .enable(&options)
             .map_err(fdo::Error::Failed)?;
@@ -166,13 +182,19 @@ impl RemoteDesktopSession {
     }
 
     #[zbus(name = "DisableClipboard")]
-    async fn disable_clipboard(&mut self) -> fdo::Result<()> {
+    async fn disable_clipboard(&mut self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard.disable().map_err(fdo::Error::Failed)?;
         Ok(())
     }
 
     #[zbus(name = "SetSelection")]
-    async fn set_selection(&mut self, options: HashMap<&str, Value<'_>>) -> fdo::Result<()> {
+    async fn set_selection(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        options: HashMap<&str, Variant<'_>>,
+    ) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard
             .set_selection(&options)
             .map_err(fdo::Error::Failed)?;
@@ -180,15 +202,26 @@ impl RemoteDesktopSession {
     }
 
     #[zbus(name = "SelectionWrite")]
-    async fn selection_write(&mut self, serial: u32) -> fdo::Result<zbus::zvariant::OwnedFd> {
+    async fn selection_write(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        serial: u32,
+    ) -> fdo::Result<zbus::OwnedFd> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard
             .selection_write(serial)
-            .map(zbus::zvariant::OwnedFd::from)
+            .map(zbus::OwnedFd::from)
             .map_err(fdo::Error::Failed)
     }
 
     #[zbus(name = "SelectionWriteDone")]
-    async fn selection_write_done(&mut self, serial: u32, success: bool) -> fdo::Result<()> {
+    async fn selection_write_done(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        serial: u32,
+        success: bool,
+    ) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard
             .selection_write_done(serial, success)
             .map_err(fdo::Error::Failed)?;
@@ -196,15 +229,25 @@ impl RemoteDesktopSession {
     }
 
     #[zbus(name = "SelectionRead")]
-    async fn selection_read(&mut self, mime_type: &str) -> fdo::Result<zbus::zvariant::OwnedFd> {
+    async fn selection_read(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        mime_type: &str,
+    ) -> fdo::Result<zbus::OwnedFd> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.clipboard
             .selection_read(mime_type)
-            .map(zbus::zvariant::OwnedFd::from)
+            .map(zbus::OwnedFd::from)
             .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
     #[zbus(name = "ConnectToEIS")]
-    async fn connect_to_eis(&mut self, _options: HashMap<&str, Value<'_>>) -> fdo::Result<OwnedFd> {
+    async fn connect_to_eis(
+        &mut self,
+        #[zbus(header)] header: Header<'_>,
+        _options: HashMap<&str, Variant<'_>>,
+    ) -> fdo::Result<OwnedFd> {
+        caller::ensure_owner(&self.owner, &header)?;
         // Only a started Remote Desktop session may inject input — and only when
         // the user has enabled sharing in Settings (`remote.json`).
         if !self.started {
@@ -237,8 +280,10 @@ impl ScreenCastRoot {
 
     async fn create_session(
         &self,
-        properties: HashMap<&str, Value<'_>>,
+        #[zbus(header)] header: Header<'_>,
+        properties: HashMap<&str, Variant<'_>>,
     ) -> fdo::Result<OwnedObjectPath> {
+        let owner = caller::authorize_session_owner(&self.conn, &header).await?;
         let rd_id = properties
             .get("remote-desktop-session-id")
             .and_then(|v| v.downcast_ref::<&str>().ok())
@@ -250,6 +295,7 @@ impl ScreenCastRoot {
             conn: self.conn.clone(),
             path: path.clone(),
             _remote_desktop_session_id: rd_id,
+            owner,
         };
         self.conn
             .object_server()
@@ -265,37 +311,42 @@ struct ScreenCastSession {
     conn: zbus::Connection,
     path: String,
     _remote_desktop_session_id: Option<String>,
+    owner: OwnedUniqueName,
 }
 
 #[interface(name = "org.gnome.Mutter.ScreenCast.Session")]
 impl ScreenCastSession {
-    async fn start(&self) -> fdo::Result<()> {
-        Ok(())
+    async fn start(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)
     }
 
-    async fn stop(&self) -> fdo::Result<()> {
-        Ok(())
+    async fn stop(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)
     }
 
     async fn record_monitor(
         &self,
+        #[zbus(header)] header: Header<'_>,
         connector: &str,
-        properties: HashMap<&str, Value<'_>>,
+        properties: HashMap<&str, Variant<'_>>,
     ) -> fdo::Result<OwnedObjectPath> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.record_stream(properties, Some(connector.to_string()))
             .await
     }
 
     async fn record_virtual(
         &self,
-        properties: HashMap<&str, Value<'_>>,
+        #[zbus(header)] header: Header<'_>,
+        properties: HashMap<&str, Variant<'_>>,
     ) -> fdo::Result<OwnedObjectPath> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.record_stream(properties, None).await
     }
 
     async fn record_window(
         &self,
-        _properties: HashMap<&str, Value<'_>>,
+        _properties: HashMap<&str, Variant<'_>>,
     ) -> fdo::Result<OwnedObjectPath> {
         Err(fdo::Error::NotSupported(
             "single-window capture not implemented".into(),
@@ -308,8 +359,10 @@ impl ScreenCastSession {
         _y: i32,
         _width: i32,
         _height: i32,
-        properties: HashMap<&str, Value<'_>>,
+        #[zbus(header)] header: Header<'_>,
+        properties: HashMap<&str, Variant<'_>>,
     ) -> fdo::Result<OwnedObjectPath> {
+        caller::ensure_owner(&self.owner, &header)?;
         self.record_stream(properties, None).await
     }
 }
@@ -317,7 +370,7 @@ impl ScreenCastSession {
 impl ScreenCastSession {
     async fn record_stream(
         &self,
-        properties: HashMap<&str, Value<'_>>,
+        properties: HashMap<&str, Variant<'_>>,
         connector: Option<String>,
     ) -> fdo::Result<OwnedObjectPath> {
         let stream_id = self.hub.alloc_stream_id();
@@ -335,6 +388,7 @@ impl ScreenCastSession {
         let iface = ScreenCastStream {
             hub: self.hub.clone(),
             conn: self.conn.clone(),
+            owner: self.owner.clone(),
             stream_path: path.clone(),
             width,
             height,
@@ -354,6 +408,7 @@ impl ScreenCastSession {
 struct ScreenCastStream {
     hub: MutterHub,
     conn: zbus::Connection,
+    owner: OwnedUniqueName,
     stream_path: String,
     width: u32,
     height: u32,
@@ -362,7 +417,7 @@ struct ScreenCastStream {
     node_id: Option<u32>,
 }
 
-fn mapping_id_from_properties(properties: &HashMap<&str, Value<'_>>) -> String {
+fn mapping_id_from_properties(properties: &HashMap<&str, Variant<'_>>) -> String {
     for key in ["mapping-id", "mapping_id"] {
         if let Some(id) = properties
             .get(key)
@@ -379,21 +434,22 @@ fn mapping_id_from_properties(properties: &HashMap<&str, Value<'_>>) -> String {
 #[interface(name = "org.gnome.Mutter.ScreenCast.Stream")]
 impl ScreenCastStream {
     #[zbus(property)]
-    fn parameters(&self) -> HashMap<String, Value<'_>> {
+    fn parameters(&self) -> HashMap<String, Variant<'_>> {
         HashMap::from([
             (
                 "size".to_string(),
-                Value::from((self.width as i32, self.height as i32)),
+                Variant::from((self.width as i32, self.height as i32)),
             ),
-            ("position".to_string(), Value::from((0_i32, 0_i32))),
+            ("position".to_string(), Variant::from((0_i32, 0_i32))),
             (
                 "mapping-id".to_string(),
-                Value::from(self.mapping_id.as_str()),
+                Variant::from(self.mapping_id.as_str()),
             ),
         ])
     }
 
-    async fn start(&mut self) -> fdo::Result<()> {
+    async fn start(&mut self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         if self.node_id.is_some() {
             return Ok(());
         }
@@ -475,7 +531,8 @@ impl ScreenCastStream {
         Ok(())
     }
 
-    async fn stop(&mut self) -> fdo::Result<()> {
+    async fn stop(&mut self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        caller::ensure_owner(&self.owner, &header)?;
         if let Some(mut slot) = self
             .hub
             .sc_streams

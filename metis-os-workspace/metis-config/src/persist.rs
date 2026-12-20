@@ -46,6 +46,40 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Atomically replace `path` with secret `bytes` (private keys, tokens). The tmp
+/// file is created `0600` up front, so the content is never readable by other
+/// users — not even between `write` and a later `chmod`.
+pub fn write_private_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let tmp = atomic_tmp_path(path);
+    // A stale tmp may carry broader permissions; `mode` only applies on create.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(map_permission(e, path, true)),
+    }
+    let write = || -> io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        // Clear any bits the umask could not remove (umask only narrows `mode`).
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(map_permission(e, path, true));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        map_permission(e, path, false)
+    })
+}
+
 /// Pretty-print `value` as JSON and atomically replace `path`.
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
@@ -119,6 +153,31 @@ mod tests {
         let text = fs::read_to_string(&path).expect("read");
         let loaded: Sample = serde_json::from_str(&text).expect("parse");
         assert_eq!(loaded, value);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_private_bytes_atomic_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "metis-persist-private-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("host.key");
+        // Stale world-readable tmp must not leak its mode into the new file.
+        fs::write(atomic_tmp_path(&path), "old").expect("stale tmp");
+        fs::set_permissions(atomic_tmp_path(&path), fs::Permissions::from_mode(0o644))
+            .expect("chmod tmp");
+        write_private_bytes_atomic(&path, b"secret").expect("write");
+        let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read(&path).expect("read"), b"secret");
+        assert!(!atomic_tmp_path(&path).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

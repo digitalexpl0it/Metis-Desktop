@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 /// Adapter + connected devices from `org.bluez` GetManagedObjects.
 #[derive(Debug, Clone, Default)]
@@ -34,7 +34,7 @@ pub async fn read_snapshot() -> BluezSnapshot {
     else {
         return BluezSnapshot::default();
     };
-    let managed: HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>> =
+    let managed: HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>> =
         match proxy.call("GetManagedObjects", &()).await {
             Ok(m) => m,
             Err(err) => {
@@ -108,14 +108,14 @@ pub async fn set_powered(on: bool) -> Result<(), String> {
     )
     .await
     .map_err(|e| e.to_string())?;
-    let value = Value::from(on);
+    let value = Variant::from(on);
     proxy
         .call_method(
             "Set",
             &(
                 "org.bluez.Adapter1",
                 "Powered",
-                OwnedValue::try_from(&value).map_err(|e| e.to_string())?,
+                OwnedVariant::try_from(&value).map_err(|e| e.to_string())?,
             ),
         )
         .await
@@ -123,17 +123,17 @@ pub async fn set_powered(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn prop_bool(map: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+fn prop_bool(map: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
     map.get(key)
         .and_then(|v| bool::try_from(v.try_clone().ok()?).ok())
 }
 
-fn prop_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn prop_string(map: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     map.get(key)
         .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
 }
 
-fn prop_u8(map: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
+fn prop_u8(map: &HashMap<String, OwnedVariant>, key: &str) -> Option<u8> {
     map.get(key).and_then(|v| {
         let owned = v.try_clone().ok()?;
         if let Ok(b) = u8::try_from(owned.clone()) {

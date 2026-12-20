@@ -8,7 +8,7 @@
 //! apps, and launches pinned-but-not-running apps. Right-click pins/unpins or
 //! closes. Overflow scrolls horizontally.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -557,24 +557,28 @@ fn task_button(group: &Group, focused: Option<u32>) -> gtk::Button {
         let pin_id = group.pin_id.clone();
         let name = group.name.clone();
         let btn_weak = btn.downgrade();
-        btn.connect_clicked(move |_| match windows.len() {
-            0 => {
-                // Prefer desktop-id launch so OnlyShowIn=GNOME pins (Terminal, …)
-                // still start even when Exec was missing at pin time.
-                if let Some(id) = &pin_id {
-                    applications::launch_id(id);
-                } else if let Some(exec) = &exec {
-                    if let Err(err) = crate::compositor::launch_argv(exec.clone()) {
-                        tracing::warn!(%err, "failed to launch pinned app");
+        btn.connect_clicked(move |_| {
+            // The click is the user's intent; never let a hover preview sit on top of it.
+            dismiss_peek();
+            match windows.len() {
+                0 => {
+                    // Prefer desktop-id launch so OnlyShowIn=GNOME pins (Terminal, …)
+                    // still start even when Exec was missing at pin time.
+                    if let Some(id) = &pin_id {
+                        applications::launch_id(id);
+                    } else if let Some(exec) = &exec {
+                        if let Err(err) = crate::compositor::launch_argv(exec.clone()) {
+                            tracing::warn!(%err, "failed to launch pinned app");
+                        }
+                    } else {
+                        tracing::warn!(%name, "pinned app has no launch command");
                     }
-                } else {
-                    tracing::warn!(%name, "pinned app has no launch command");
                 }
-            }
-            1 => toggle_window(&windows[0], focused),
-            _ => {
-                if let Some(btn) = btn_weak.upgrade() {
-                    show_picker(&btn, &windows, &name, focused);
+                1 => toggle_window(&windows[0], focused),
+                _ => {
+                    if let Some(btn) = btn_weak.upgrade() {
+                        show_picker(&btn, &windows, &name, focused);
+                    }
                 }
             }
         });
@@ -678,53 +682,40 @@ fn show_peek(parent: &gtk::Button, windows: &[WindowInfo], name: &str, focused: 
     popover.popup();
 
     let win_ids: Vec<u32> = ordered.iter().map(|w| w.id).collect();
-    let pictures = Rc::new(pictures);
+    // Last frame on disk paints immediately; fresh captures replace it in place.
+    let cached = crate::ui::window_thumbs::cached_window_thumbs(&win_ids);
+    apply_peek_textures(&pictures, &win_ids, &cached);
+
+    let pictures: Rc<Vec<glib::WeakRef<gtk::Picture>>> =
+        Rc::new(pictures.iter().map(|p| p.downgrade()).collect());
+    let in_flight = Rc::new(Cell::new(false));
     let refresh = {
         let pictures = pictures.clone();
-        let win_ids = win_ids.clone();
+        let popover = popover.downgrade();
         Rc::new(move || {
-            let snap = windows::snapshot();
-            let mut source: Vec<WindowInfo> = win_ids
-                .iter()
-                .filter_map(|id| snap.windows.iter().find(|w| w.id == *id).cloned())
-                .collect();
-            if source.len() != win_ids.len() {
-                // Fall back to id-only stubs so CaptureWindowThumbs still runs.
-                source = win_ids
-                    .iter()
-                    .map(|id| WindowInfo {
-                        id: *id,
-                        title: String::new(),
-                        app_id: None,
-                        rect: metis_protocol::PixelRect {
-                            x: 0,
-                            y: 0,
-                            width: 0,
-                            height: 0,
-                        },
-                        fullscreen: false,
-                        minimized: false,
-                        scratchpad: false,
-                        focused: false,
-                        output: String::new(),
-                        workspace: 0,
-                    })
-                    .collect();
+            if in_flight.replace(true) {
+                return;
             }
-            if let Some(set) = crate::ui::window_thumbs::load_window_thumbs(&source) {
-                for (i, id) in win_ids.iter().enumerate() {
-                    if let (Some(pic), Some(tex)) = (pictures.get(i), set.textures.get(id)) {
-                        pic.set_paintable(Some(tex));
-                    }
+            let pictures = pictures.clone();
+            let popover = popover.clone();
+            let in_flight = in_flight.clone();
+            let ids = win_ids.clone();
+            crate::ui::window_thumbs::refresh_window_thumbs_async(win_ids.clone(), move |set| {
+                in_flight.set(false);
+                if !popover.upgrade().is_some_and(|p| p.is_visible()) {
+                    return;
                 }
-            }
+                let live: Vec<gtk::Picture> = pictures.iter().filter_map(|p| p.upgrade()).collect();
+                if live.len() == ids.len() {
+                    apply_peek_textures(&live, &ids, &set);
+                }
+            });
         })
     };
     refresh();
 
-    // ~6–7 Hz while mapped; stop on dismiss / leave.
     let refresh_tick = refresh.clone();
-    let tick_id = glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+    let tick_id = glib::timeout_add_local(PEEK_REFRESH, move || {
         let still = PEEK_POPOVER.with(|c| c.borrow().as_ref().is_some_and(|p| p.is_visible()));
         if !still {
             dismiss_peek();
@@ -734,6 +725,22 @@ fn show_peek(parent: &gtk::Button, windows: &[WindowInfo], name: &str, focused: 
         glib::ControlFlow::Continue
     });
     PEEK_TICK.with(|cell| *cell.borrow_mut() = Some(tick_id));
+}
+
+/// Live-preview cadence while a peek is open. The capture runs off-thread, but
+/// each one costs the compositor a GL render + PNG encode per window.
+const PEEK_REFRESH: std::time::Duration = std::time::Duration::from_millis(1000);
+
+fn apply_peek_textures(
+    pictures: &[gtk::Picture],
+    ids: &[u32],
+    set: &crate::ui::window_thumbs::ThumbSet,
+) {
+    for (pic, id) in pictures.iter().zip(ids) {
+        if let Some(tex) = set.textures.get(id) {
+            pic.set_paintable(Some(tex));
+        }
+    }
 }
 
 fn toggle_window(w: &WindowInfo, focused: Option<u32>) {

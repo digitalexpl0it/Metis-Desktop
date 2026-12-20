@@ -11,7 +11,7 @@ fn main() {
     tracing_subscriber::fmt().init();
     // reqwest is built with `rustls-no-provider`; without this every HTTPS
     // request (weather, calendar, RSS) would panic.
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {

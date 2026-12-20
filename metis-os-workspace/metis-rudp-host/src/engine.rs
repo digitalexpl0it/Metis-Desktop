@@ -36,7 +36,9 @@ use tokio::sync::RwLock as AsyncRwLock;
 use zeroize::Zeroize;
 
 use crate::pam_auth::{pam_check, pam_service};
-use crate::rudp_auth_guard::{AuthAdmitDeny, AuthGuard, AuthSessionSlot, InFlightAuthGuard};
+use crate::rudp_auth_guard::{
+    AUTH_DEADLINE, AuthAdmitDeny, AuthGuard, AuthSessionSlot, InFlightAuthGuard,
+};
 use crate::rudp_identity;
 
 /// Default QUIC listen port for Metis RUDP.
@@ -588,9 +590,9 @@ fn notify_rudp_client(username: &str, peer: SocketAddr, connected: bool) {
         });
 }
 
-/// Install the `ring` rustls provider (idempotent).
+/// Install the `aws-lc-rs` rustls provider (idempotent; prefers X25519MLKEM768).
 pub fn ensure_rustls_provider() {
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {
@@ -1022,9 +1024,21 @@ async fn connection_broker_loop(endpoint: Endpoint, ctx: BrokerCtx) {
                             return;
                         }
                     }
-                    let _in_flight = InFlightAuthGuard::new(Arc::clone(&auth_guard));
+                    let in_flight = InFlightAuthGuard::new(Arc::clone(&auth_guard), peer_ip);
                     tracing::info!(%peer, "rudp host: TLS connected — starting auth");
-                    match authenticate_connection(&conn, &video, &auth_guard, peer_ip).await {
+                    let auth = tokio::time::timeout(
+                        AUTH_DEADLINE,
+                        authenticate_connection(&conn, &video, &auth_guard, peer_ip),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        // A stalled handshake holds a slot; charge it like a bad password.
+                        if let Ok(mut g) = auth_guard.lock() {
+                            let _ = g.record_failure(peer_ip, None, Instant::now());
+                        }
+                        Err("auth: handshake deadline exceeded".into())
+                    });
+                    match auth {
                         Ok((
                             session_id,
                             username,
@@ -1050,7 +1064,7 @@ async fn connection_broker_loop(endpoint: Endpoint, ctx: BrokerCtx) {
                             }
                             let session_slot = AuthSessionSlot::new(Arc::clone(&auth_guard));
                             // In-flight slot no longer needed once we hold a session slot.
-                            _in_flight.disarm();
+                            in_flight.release();
 
                             tracing::info!(
                                 %peer,
@@ -1135,9 +1149,23 @@ async fn connection_broker_loop(endpoint: Endpoint, ctx: BrokerCtx) {
                             tokio::spawn(async move {
                                 let mut buf = Vec::new();
                                 let mut tmp = [0u8; 2048];
-                                while let Ok(Some(n)) = control_recv.read(&mut tmp).await {
+                                'read: while let Ok(Some(n)) = control_recv.read(&mut tmp).await {
                                     buf.extend_from_slice(&tmp[..n]);
-                                    while let Ok(Some((msg, n))) = try_decode_rudp_frame(&buf) {
+                                    loop {
+                                        let (msg, n) = match try_decode_rudp_frame(&buf) {
+                                            Ok(Some(frame)) => frame,
+                                            Ok(None) => break,
+                                            Err(err) => {
+                                                // Malformed or oversized frame: the
+                                                // stream cannot resync, and keeping it
+                                                // would grow `buf` without bound.
+                                                tracing::warn!(%err, "rudp host: bad control frame — closing session");
+                                                ctrl_session
+                                                    .conn
+                                                    .close(0u32.into(), b"bad control frame");
+                                                break 'read;
+                                            }
+                                        };
                                         buf.drain(..n);
                                         match msg {
                                             RudpControlMsg::SubscribeOutputs { output_ids } => {
@@ -1728,7 +1756,7 @@ async fn authenticate_connection(
     let (username, client_protocol) = match hello {
         RudpControlMsg::Hello { protocol, username } => {
             if !(RUDP_PROTOCOL_MIN..=RUDP_PROTOCOL_VERSION).contains(&protocol) {
-                let _ = auth_fail_backoff(auth_guard, peer_ip).await;
+                let _ = auth_fail_backoff(auth_guard, peer_ip, None).await;
                 write_control_reject(
                     &mut send,
                     RudpRejectReason::Protocol,
@@ -1742,7 +1770,7 @@ async fn authenticate_connection(
             (username, protocol)
         }
         other => {
-            let _ = auth_fail_backoff(auth_guard, peer_ip).await;
+            let _ = auth_fail_backoff(auth_guard, peer_ip, None).await;
             write_control_reject(
                 &mut send,
                 RudpRejectReason::Protocol,
@@ -1760,19 +1788,15 @@ async fn authenticate_connection(
             .map_err(|_| "allowlist lock poisoned".to_string())?;
         guard.iter().any(|u| u == &username)
     };
-    if !allowed {
-        let _ = auth_fail_backoff(auth_guard, peer_ip).await;
-        write_control_reject(&mut send, RudpRejectReason::NotAllowed, None).await;
-        return Err(format!("user {username} not in allowlist"));
-    }
-
-    let nonce = format!(
-        "{:x}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
+    // Unpredictable: the session id below is derived from it.
+    let nonce = {
+        let mut raw = [0u8; 16];
+        rustls::crypto::aws_lc_rs::default_provider()
+            .secure_random
+            .fill(&mut raw)
+            .map_err(|_| "auth: secure random unavailable".to_string())?;
+        raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
     write_control_msg(
         &mut send,
         &RudpControlMsg::AuthChallenge {
@@ -1785,7 +1809,7 @@ async fn authenticate_connection(
     let mut password = match response {
         RudpControlMsg::AuthResponse { password } => password,
         other => {
-            let _ = auth_fail_backoff(auth_guard, peer_ip).await;
+            let _ = auth_fail_backoff(auth_guard, peer_ip, None).await;
             write_control_reject(
                 &mut send,
                 RudpRejectReason::Protocol,
@@ -1795,6 +1819,30 @@ async fn authenticate_connection(
             return Err(format!("expected auth_response, got {other:?}"));
         }
     };
+
+    // Same wire outcome as a wrong password (challenge, then `auth_failed`) and
+    // roughly PAM's failure delay, so probing cannot enumerate the allowlist.
+    if !allowed {
+        password.zeroize();
+        tokio::time::sleep(NOT_ALLOWED_DELAY).await;
+        let _ = auth_fail_backoff(auth_guard, peer_ip, None).await;
+        write_control_reject(&mut send, RudpRejectReason::AuthFailed, None).await;
+        return Err(format!("user {username} not in allowlist"));
+    }
+    let user_locked = auth_guard
+        .lock()
+        .map(|g| g.is_user_locked_out(&username, Instant::now()))
+        .unwrap_or(true);
+    if user_locked {
+        password.zeroize();
+        write_control_reject(
+            &mut send,
+            RudpRejectReason::RateLimited,
+            Some("too many failed attempts for this user".into()),
+        )
+        .await;
+        return Err(format!("user {username} locked out"));
+    }
 
     let service = pam_service();
     let user_for_pam = username.clone();
@@ -1810,13 +1858,13 @@ async fn authenticate_connection(
     password.zeroize();
 
     if !ok {
-        let _ = auth_fail_backoff(auth_guard, peer_ip).await;
+        let _ = auth_fail_backoff(auth_guard, peer_ip, Some(&username)).await;
         write_control_reject(&mut send, RudpRejectReason::AuthFailed, None).await;
         return Err("pam authentication failed".into());
     }
 
     if let Ok(mut g) = auth_guard.lock() {
-        g.record_success(peer_ip);
+        g.record_success(peer_ip, &username);
     }
 
     let session_id = format!("s-{nonce}");
@@ -1830,11 +1878,20 @@ async fn authenticate_connection(
     Ok((session_id, username, client_protocol, send, recv))
 }
 
-async fn auth_fail_backoff(auth_guard: &Arc<Mutex<AuthGuard>>, peer_ip: IpAddr) -> Duration {
+/// Typical `pam_unix` failure delay; applied to non-allowlisted usernames.
+const NOT_ALLOWED_DELAY: Duration = Duration::from_secs(2);
+
+/// Record a failed attempt (per peer, global, and per `username` when it is
+/// allowlisted) and sleep the resulting backoff.
+async fn auth_fail_backoff(
+    auth_guard: &Arc<Mutex<AuthGuard>>,
+    peer_ip: IpAddr,
+    username: Option<&str>,
+) -> Duration {
     let delay = auth_guard
         .lock()
         .ok()
-        .map(|mut g| g.record_failure(peer_ip, Instant::now()))
+        .map(|mut g| g.record_failure(peer_ip, username, Instant::now()))
         .unwrap_or(Duration::from_millis(400));
     tokio::time::sleep(delay).await;
     delay

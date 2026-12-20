@@ -11,11 +11,11 @@ name = "metis-secretsd"
 path = "src/main.rs"
 
 [dependencies]
-argon2 = "0.5"
-chacha20poly1305 = "0.10"
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
 directories = "6"
 libc = "0.2"
-rand = "0.8"
+getrandom = "0.4"
 serde = { workspace = true }
 serde_bytes = "0.11"
 serde_json = { workspace = true }
@@ -23,10 +23,10 @@ thiserror = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 metis-secrets = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }

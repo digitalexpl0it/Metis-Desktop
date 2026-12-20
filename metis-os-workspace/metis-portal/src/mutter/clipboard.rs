@@ -11,7 +11,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::compositor_ipc;
 
@@ -60,7 +60,7 @@ impl ClipboardSession {
         }
     }
 
-    pub fn enable(&self, options: &HashMap<&str, Value<'_>>) -> Result<(), String> {
+    pub fn enable(&self, options: &HashMap<&str, Variant<'_>>) -> Result<(), String> {
         let mut inner = self
             .inner
             .lock()
@@ -94,7 +94,7 @@ impl ClipboardSession {
         Ok(())
     }
 
-    pub fn set_selection(&self, options: &HashMap<&str, Value<'_>>) -> Result<(), String> {
+    pub fn set_selection(&self, options: &HashMap<&str, Variant<'_>>) -> Result<(), String> {
         let mut inner = self
             .inner
             .lock()
@@ -288,10 +288,10 @@ impl ClipboardSession {
     }
 
     fn emit_owner_changed(&self, session_is_owner: bool, mime_types: &[String]) {
-        let mut options: HashMap<String, Value<'_>> = HashMap::new();
+        let mut options: HashMap<String, Variant<'_>> = HashMap::new();
         if !mime_types.is_empty() {
-            options.insert("mime-types".into(), Value::from(mime_types.to_vec()));
-            options.insert("session-is-owner".into(), Value::from(session_is_owner));
+            options.insert("mime-types".into(), Variant::from(mime_types.to_vec()));
+            options.insert("session-is-owner".into(), Variant::from(session_is_owner));
         }
         std::mem::drop(self.conn.emit_signal(
             None::<&str>,
@@ -303,7 +303,7 @@ impl ClipboardSession {
     }
 }
 
-fn mime_types_from_options(options: &HashMap<&str, Value<'_>>) -> Vec<String> {
+fn mime_types_from_options(options: &HashMap<&str, Variant<'_>>) -> Vec<String> {
     if let Some(raw) = options.get("mime-types")
         && let Some(list) = parse_string_array(raw)
     {
@@ -326,14 +326,14 @@ fn mime_types_from_options(options: &HashMap<&str, Value<'_>>) -> Vec<String> {
     ]
 }
 
-fn parse_string_array(value: &Value<'_>) -> Option<Vec<String>> {
+fn parse_string_array(value: &Variant<'_>) -> Option<Vec<String>> {
     if let Ok(list) = <Vec<String>>::try_from(value.clone())
         && !list.is_empty()
     {
         return Some(list);
     }
     match value {
-        Value::Array(arr) => {
+        Variant::Array(arr) => {
             let mut out = Vec::new();
             for item in arr.iter() {
                 if let Ok(s) = String::try_from(item.clone()) {
@@ -344,7 +344,7 @@ fn parse_string_array(value: &Value<'_>) -> Option<Vec<String>> {
             }
             if out.is_empty() { None } else { Some(out) }
         }
-        Value::Str(s) => Some(vec![s.as_str().to_string()]),
+        Variant::Str(s) => Some(vec![s.as_str().to_string()]),
         _ => None,
     }
 }
@@ -617,10 +617,10 @@ mod tests {
         assert!(!is_image_mime("application/octet-stream"));
         assert!(!is_image_mime("text/plain"));
 
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
         options.insert(
             "mime-types",
-            Value::from(vec![
+            Variant::from(vec![
                 "application/octet-stream".to_string(),
                 "text/plain".to_string(),
                 "image/png".to_string(),

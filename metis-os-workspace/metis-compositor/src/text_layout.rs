@@ -1,10 +1,10 @@
-//! Shaped / bidi-aware text layout for compositor-drawn UI (lock screen, SSD).
-//! Uses `unicode-bidi` for visual order and `rustybuzz` for complex-script shaping
-//! probes; glyph bitmaps still come from `fontdue` over the visual character stream
-//! (fontdue glyph ids are not interchangeable with TrueType glyph ids).
+//! Bidi-aware text layout for compositor-drawn UI (lock screen, SSD).
+//! `unicode-bidi` provides visual order; glyph bitmaps come from `fontdue` over
+//! the visual character stream. There is no OpenType shaping (ligatures,
+//! Arabic joining): fontdue rasterizes per code point, and its glyph ids are
+//! not interchangeable with a shaper's TrueType glyph ids.
 
 use fontdue::Font;
-use rustybuzz::{Face, UnicodeBuffer};
 use unicode_bidi::BidiInfo;
 
 /// Reorder `text` into visual order (LTR/RTL).
@@ -29,23 +29,9 @@ pub fn visual_order(text: &str) -> String {
     visual
 }
 
-/// Run rustybuzz shaping so complex scripts exercise HarfBuzz; returns glyph count.
-pub fn shape_probe(font_data: &[u8], text: &str) -> usize {
-    let Some(face) = Face::from_slice(font_data, 0) else {
-        return text.chars().count();
-    };
-    let visual = visual_order(text);
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(&visual);
-    buffer.guess_segment_properties();
-    let glyphs = rustybuzz::shape(&face, &[], buffer);
-    glyphs.len()
-}
-
 /// Rasterize `text` with bidi visual order via fontdue.
 pub fn rasterize_text_bidi(
     font: &Font,
-    font_data: &[u8],
     text: &str,
     font_px: f32,
     color: [f32; 4],
@@ -53,7 +39,6 @@ pub fn rasterize_text_bidi(
     if text.is_empty() {
         return None;
     }
-    let _ = shape_probe(font_data, text);
     let visual = visual_order(text);
 
     let pad = (font_px * 0.3).ceil() as i32;

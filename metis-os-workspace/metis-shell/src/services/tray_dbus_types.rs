@@ -2,21 +2,21 @@
 
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
-#[derive(Debug, zbus::zvariant::Type, serde::Deserialize)]
+#[derive(Debug, zbus::Type, serde::Deserialize)]
 pub struct MenuLayout {
     pub id: u32,
     pub fields: SubMenuLayout,
 }
 
-#[derive(Debug, zbus::zvariant::Type, serde::Deserialize)]
+#[derive(Debug, zbus::Type, serde::Deserialize)]
 pub struct SubMenuLayout {
     #[allow(dead_code)] // required for DBusMenu deserialization
     pub id: i32,
     #[allow(dead_code)] // required for DBusMenu deserialization
-    pub fields: HashMap<String, OwnedValue>,
-    pub submenus: Vec<OwnedValue>,
+    pub fields: HashMap<String, OwnedVariant>,
+    pub submenus: Vec<OwnedVariant>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,7 +116,7 @@ fn normalize_object_path(service: &str) -> String {
     }
 }
 
-pub fn parse_item_props(props: &HashMap<String, OwnedValue>) -> ParsedItemProps {
+pub fn parse_item_props(props: &HashMap<String, OwnedVariant>) -> ParsedItemProps {
     let id = get_string(props, "Id")
         .filter(|s| !s.is_empty())
         .or_else(|| get_string(props, "Title"))
@@ -225,11 +225,11 @@ fn humanize_identifier(raw: &str) -> String {
 }
 
 /// `ToolTip` is `(icon_name, icon_pixmap[], title, subtitle)` per the SNI spec.
-fn get_tooltip_strings(props: &HashMap<String, OwnedValue>) -> (String, String) {
+fn get_tooltip_strings(props: &HashMap<String, OwnedVariant>) -> (String, String) {
     let Some(val) = props.get("ToolTip") else {
         return (String::new(), String::new());
     };
-    let Value::Structure(s) = &**val else {
+    let Variant::Structure(s) = &**val else {
         return (String::new(), String::new());
     };
     let mut fields = s.fields().iter();
@@ -238,65 +238,65 @@ fn get_tooltip_strings(props: &HashMap<String, OwnedValue>) -> (String, String) 
     let title = fields
         .next()
         .and_then(|v| match v {
-            Value::Str(s) => Some(s.as_str().to_string()),
+            Variant::Str(s) => Some(s.as_str().to_string()),
             _ => None,
         })
         .unwrap_or_default();
     let subtitle = fields
         .next()
         .and_then(|v| match v {
-            Value::Str(s) => Some(s.as_str().to_string()),
+            Variant::Str(s) => Some(s.as_str().to_string()),
             _ => None,
         })
         .unwrap_or_default();
     (title, subtitle)
 }
 
-fn get_string(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn get_string(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     props.get(key).and_then(|v| match &**v {
-        Value::Str(s) => Some(s.as_str().to_string()),
+        Variant::Str(s) => Some(s.as_str().to_string()),
         _ => None,
     })
 }
 
-fn get_object_path(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn get_object_path(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     props.get(key).and_then(|v| match &**v {
-        Value::ObjectPath(p) => Some(p.as_str().to_string()),
-        Value::Str(s) => Some(s.as_str().to_string()),
+        Variant::ObjectPath(p) => Some(p.as_str().to_string()),
+        Variant::Str(s) => Some(s.as_str().to_string()),
         _ => None,
     })
 }
 
-fn get_bool(props: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+fn get_bool(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
     props.get(key).and_then(|v| match &**v {
-        Value::Bool(b) => Some(*b),
+        Variant::Bool(b) => Some(*b),
         _ => None,
     })
 }
 
-fn get_icon_pixmap(props: &HashMap<String, OwnedValue>) -> Option<IconPixmap> {
-    let Value::Array(arr) = &**props.get("IconPixmap")? else {
+fn get_icon_pixmap(props: &HashMap<String, OwnedVariant>) -> Option<IconPixmap> {
+    let Variant::Array(arr) = &**props.get("IconPixmap")? else {
         return None;
     };
     let mut best: Option<(i32, IconPixmap)> = None;
     for entry in arr.iter() {
-        let Value::Structure(s) = entry else {
+        let Variant::Structure(s) = entry else {
             continue;
         };
         let mut fields = s.fields().iter();
-        let Value::I32(width) = fields.next()? else {
+        let Variant::I32(width) = fields.next()? else {
             continue;
         };
-        let Value::I32(height) = fields.next()? else {
+        let Variant::I32(height) = fields.next()? else {
             continue;
         };
         let pixels_val = fields.next()?;
-        let Value::Array(pixel_arr) = pixels_val else {
+        let Variant::Array(pixel_arr) = pixels_val else {
             continue;
         };
         let mut pixels = Vec::new();
         for p in pixel_arr.iter() {
-            let Value::U8(byte) = p else {
+            let Variant::U8(byte) = p else {
                 continue;
             };
             pixels.push(*byte);

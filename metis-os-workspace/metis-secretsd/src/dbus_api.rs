@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Notify};
 use zbus::fdo;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, interface};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::vault::Vault;
 
@@ -72,7 +72,7 @@ fn session_path(id: &str) -> OwnedObjectPath {
         .expect("valid session path")
 }
 
-fn label_from_props(props: &HashMap<String, Value<'_>>) -> String {
+fn label_from_props(props: &HashMap<String, Variant<'_>>) -> String {
     const ITEM_LABEL: &str = "org.freedesktop.Secret.Item.Label";
     const COLL_LABEL: &str = "org.freedesktop.Secret.Collection.Label";
     for key in [ITEM_LABEL, COLL_LABEL] {
@@ -85,7 +85,7 @@ fn label_from_props(props: &HashMap<String, Value<'_>>) -> String {
     String::new()
 }
 
-fn attrs_from_props(props: &HashMap<String, Value<'_>>) -> HashMap<String, String> {
+fn attrs_from_props(props: &HashMap<String, Variant<'_>>) -> HashMap<String, String> {
     const ITEM_ATTRS: &str = "org.freedesktop.Secret.Item.Attributes";
     let Some(v) = props.get(ITEM_ATTRS) else {
         return HashMap::new();
@@ -94,8 +94,8 @@ fn attrs_from_props(props: &HashMap<String, Value<'_>>) -> HashMap<String, Strin
 }
 
 /// Wire secret: (session, parameters, value, content_type).
-#[derive(Debug, zbus::zvariant::Type, serde::Serialize, serde::Deserialize)]
-#[zvariant(signature = "(oayays)")]
+#[derive(Debug, zbus::Type, serde::Serialize, serde::Deserialize)]
+#[zbus(signature = "(oayays)")]
 pub struct WireSecret {
     pub session: OwnedObjectPath,
     #[serde(with = "serde_bytes")]
@@ -133,8 +133,8 @@ impl ServiceIface {
     async fn open_session(
         &self,
         algorithm: &str,
-        _input: Value<'_>,
-    ) -> fdo::Result<(OwnedValue, OwnedObjectPath)> {
+        _input: Variant<'_>,
+    ) -> fdo::Result<(OwnedVariant, OwnedObjectPath)> {
         if algorithm == ALG_DH {
             return Err(fdo::Error::NotSupported(
                 "metis-secretsd MVP: use plain sessions (oo7 falls back)".into(),
@@ -161,14 +161,14 @@ impl ServiceIface {
             .at(path.clone(), iface)
             .await
             .map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        let output = OwnedValue::try_from(Value::from(""))
+        let output = OwnedVariant::try_from(Variant::from(""))
             .map_err(|e| fdo::Error::Failed(format!("session output value: {e}")))?;
         Ok((output, path))
     }
 
     async fn create_collection(
         &self,
-        properties: HashMap<String, Value<'_>>,
+        properties: HashMap<String, Variant<'_>>,
         alias: &str,
     ) -> fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
         let _label = label_from_props(&properties);
@@ -330,7 +330,7 @@ impl CollectionIface {
 
     async fn create_item(
         &mut self,
-        properties: HashMap<String, Value<'_>>,
+        properties: HashMap<String, Variant<'_>>,
         secret: WireSecret,
         replace: bool,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
@@ -644,7 +644,7 @@ impl PromptIface {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
         loop {
             if !self.state.vault.lock().await.is_locked() {
-                let result = Value::from(self.pending_objects.clone())
+                let result = Variant::from(self.pending_objects.clone())
                     .try_to_owned()
                     .map_err(|e| fdo::Error::Failed(e.to_string()))?;
                 let _ = PromptIface::completed(&emitter, false, result).await;
@@ -665,7 +665,7 @@ impl PromptIface {
                 break;
             }
         }
-        let empty = Value::from(Vec::<OwnedObjectPath>::new())
+        let empty = Variant::from(Vec::<OwnedObjectPath>::new())
             .try_to_owned()
             .map_err(|e| fdo::Error::Failed(e.to_string()))?;
         let _ = PromptIface::completed(&emitter, true, empty).await;
@@ -681,7 +681,7 @@ impl PromptIface {
     async fn dismiss(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> fdo::Result<()> {
         self.state.unlock_notify.notify_waiters();
         let path = prompt_path(self.id);
-        let empty = Value::from(Vec::<OwnedObjectPath>::new())
+        let empty = Variant::from(Vec::<OwnedObjectPath>::new())
             .try_to_owned()
             .map_err(|e| fdo::Error::Failed(e.to_string()))?;
         let _ = PromptIface::completed(&emitter, true, empty).await;
@@ -698,7 +698,7 @@ impl PromptIface {
     async fn completed(
         emitter: &SignalEmitter<'_>,
         dismissed: bool,
-        result: OwnedValue,
+        result: OwnedVariant,
     ) -> zbus::Result<()>;
 }
 

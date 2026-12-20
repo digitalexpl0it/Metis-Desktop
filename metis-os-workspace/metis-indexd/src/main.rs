@@ -39,7 +39,19 @@ async fn main() {
         }
     };
     let index_dir = default_index_dir();
-    let index = match SearchIndex::open(&index_dir, Arc::clone(&tags), cfg.clone()) {
+    let opened = match SearchIndex::open(&index_dir, Arc::clone(&tags), cfg.clone()) {
+        Err(err) if index::needs_rebuild(&err) => {
+            // The index is a cache: a format from a newer/older Tantivy or a
+            // corrupt segment must not keep search down until someone deletes it.
+            tracing::warn!(%err, ?index_dir, "search index unreadable; rebuilding from scratch");
+            if let Err(rm) = std::fs::remove_dir_all(&index_dir) {
+                tracing::error!(%rm, ?index_dir, "could not clear unreadable index");
+            }
+            SearchIndex::open(&index_dir, Arc::clone(&tags), cfg.clone())
+        }
+        other => other,
+    };
+    let index = match opened {
         Ok(i) => Arc::new(i),
         Err(err) => {
             tracing::error!(%err, ?index_dir, "failed to open Tantivy index");

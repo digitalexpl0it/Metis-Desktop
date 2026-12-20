@@ -61,14 +61,8 @@ async fn main() -> Result<()> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
         .init();
 
-    // Trusted host path — skip portal consent when Settings enabled sharing.
-    // metis-portal also auto-approves when remote.json.enabled for this app.
-    if std::env::var_os("METIS_PORTAL_AUTO_APPROVE").is_none() {
-        // SAFETY: single-threaded set before any other threads spawn.
-        unsafe {
-            std::env::set_var("METIS_PORTAL_AUTO_APPROVE", "1");
-        }
-    }
+    // Portal consent is skipped by metis-portal itself when remote.json.enabled
+    // and this process is the live host recorded in `native-rdp.pid`.
 
     let port = std::env::var("METIS_RDP_PORT")
         .ok()
@@ -121,18 +115,46 @@ async fn main() -> Result<()> {
         "metis-rdp-host: starting FreeRDP shadow (portal capture)"
     );
 
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let server = std::thread::Builder::new()
         .name("metis-rdp-shadow".into())
-        .spawn(move || unsafe {
-            metis_rdp_server_run(shm_c.as_ptr(), input_c.as_ptr(), port, pass_c.as_ptr())
+        .spawn(move || {
+            // SAFETY: the CStrings outlive the call (moved into this closure).
+            let rc = unsafe {
+                metis_rdp_server_run(shm_c.as_ptr(), input_c.as_ptr(), port, pass_c.as_ptr())
+            };
+            let _ = done_tx.send(rc);
         })?;
 
-    tokio::signal::ctrl_c().await.ok();
-    tracing::info!("metis-rdp-host: shutting down");
-    unsafe {
-        metis_rdp_server_stop();
+    let early_exit = tokio::select! {
+        _ = tokio::signal::ctrl_c() => None,
+        rc = done_rx => Some(rc.unwrap_or(-1)),
+    };
+    if early_exit.is_none() {
+        tracing::info!("metis-rdp-host: shutting down");
+        unsafe {
+            metis_rdp_server_stop();
+        }
     }
     let _ = server.join();
     drop(input);
-    Ok(())
+    match early_exit {
+        None | Some(0) => Ok(()),
+        Some(rc) => anyhow::bail!(
+            "FreeRDP shadow server exited with code {rc} ({})",
+            server_rc_reason(rc)
+        ),
+    }
+}
+
+/// Meaning of `metis_rdp_server_run` return codes (see `c/metis_shadow.h`).
+fn server_rc_reason(rc: libc::c_int) -> &'static str {
+    match rc {
+        1 => "server allocation failed",
+        2 => "server init failed",
+        3 => "listen/start failed (port in use?)",
+        4 => "no password configured",
+        5 => "could not enforce TLS-only security",
+        _ => "unknown failure",
+    }
 }

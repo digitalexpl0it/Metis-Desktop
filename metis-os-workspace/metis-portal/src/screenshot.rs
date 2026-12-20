@@ -10,7 +10,6 @@ use ashpd::{
     },
 };
 use async_trait::async_trait;
-use enumflags2::BitFlags;
 
 use crate::capture::CaptureHub;
 use crate::compositor_ipc;
@@ -43,8 +42,8 @@ impl RequestImpl for MetisScreenshot {
 #[async_trait]
 impl ScreenshotImpl for MetisScreenshot {
     /// `screenshot_png` always captures the full screen; advertise only that.
-    fn available_targets(&self) -> BitFlags<AvailableTargets> {
-        BitFlags::from(AvailableTargets::Screen)
+    fn available_targets(&self) -> AvailableTargets {
+        AvailableTargets::SCREEN
     }
 
     async fn screenshot(
@@ -69,10 +68,9 @@ impl ScreenshotImpl for MetisScreenshot {
         let _guard = ScreenshotGuard;
 
         tracing::info!(?app_id, "portal screenshot request");
-        let app_label = crate::consent::display_app_label(app_id.as_ref());
         if !crate::consent::request_capture_consent(
             crate::consent::CaptureKind::Screenshot,
-            &app_label,
+            app_id.as_ref(),
         )
         .await
         {

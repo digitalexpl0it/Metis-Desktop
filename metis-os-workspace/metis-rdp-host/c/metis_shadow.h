@@ -26,8 +26,9 @@ typedef struct MetisFrameHeader
  * @param shm_path   path to the mmap'd MetisFrameHeader + BGRX pixels
  * @param input_path Unix socket path for JSON input events (created by Rust)
  * @param port       TCP listen port (usually 3389)
- * @param password   cleartext password for NLA/RDP auth (may be empty → no auth)
- * @return 0 on clean stop, non-zero on failure
+ * @param password   cleartext login password (required; empty refuses to serve)
+ * @return 0 on clean stop; 1 server alloc, 2 init, 3 start, 4 no password,
+ *         5 could not enforce TLS-only security
  */
 int metis_rdp_server_run(const char* shm_path, const char* input_path, uint16_t port,
                          const char* password);

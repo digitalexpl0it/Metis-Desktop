@@ -1,0 +1,61 @@
+name: Security advisories
+
+# New RustSec advisories land without any change to this repo, so check them
+# on a schedule instead of only when code is pushed. A failing run here means
+# a dependency gained an advisory: upgrade it, or add a reasoned ignore in
+# metis-os-workspace/deny.toml.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - "metis-os-workspace/Cargo.lock"
+      - "metis-os-workspace/deny.toml"
+      - ".github/workflows/security.yml"
+  pull_request:
+    paths:
+      - "metis-os-workspace/Cargo.lock"
+      - "metis-os-workspace/deny.toml"
+      - ".github/workflows/security.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: 0.20.2
+
+jobs:
+  advisories:
+    name: cargo deny advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: metis-os-workspace
+    steps:
+      - uses: actions/checkout@v4
+
+      # Advisory checks only resolve `cargo metadata`; no system -dev packages
+      # or compilation needed.
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache cargo-deny
+        id: deny-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}
+
+      - name: Install cargo-deny
+        if: steps.deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
+
+      - name: cargo deny check advisories
+        run: cargo deny check advisories

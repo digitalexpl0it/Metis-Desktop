@@ -43,7 +43,7 @@ fn main() {
         .init();
     // reqwest is built with `rustls-no-provider`; without this every HTTPS
     // request (sign-in, weather lookup, time sync) would panic.
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {

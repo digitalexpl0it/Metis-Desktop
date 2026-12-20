@@ -105,6 +105,17 @@ impl KeyboardTarget<MetisState> for KeyboardFocusTarget {
         self.with_keyboard_surface(|target| target.key(seat, data, key, state, serial, time));
     }
 
+    fn key_repeat(
+        &self,
+        seat: &Seat<MetisState>,
+        data: &mut MetisState,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        self.with_keyboard_surface(|target| target.key_repeat(seat, data, key, serial, time));
+    }
+
     fn modifiers(
         &self,
         seat: &Seat<MetisState>,

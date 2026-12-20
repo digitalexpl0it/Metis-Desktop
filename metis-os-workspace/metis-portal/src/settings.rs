@@ -5,7 +5,7 @@ use ashpd::{
     PortalError,
     backend::settings::{SettingsImpl, SettingsSignalEmitter},
     desktop::settings::{APPEARANCE_NAMESPACE, COLOR_SCHEME_KEY, ColorScheme, Namespace},
-    zbus::zvariant::{OwnedValue, Value},
+    zbus::{OwnedVariant, Variant},
 };
 use async_trait::async_trait;
 use metis_config::{
@@ -65,25 +65,25 @@ fn gtk_theme_for(mode: &ThemeMode) -> String {
     }
 }
 
-fn owned_string(value: &str) -> OwnedValue {
-    Value::from(value).try_into().unwrap_or_else(|_| {
-        OwnedValue::try_from(Value::from(String::from(value))).expect("portal string value")
+fn owned_string(value: &str) -> OwnedVariant {
+    Variant::from(value).try_into().unwrap_or_else(|_| {
+        OwnedVariant::try_from(Variant::from(String::from(value))).expect("portal string value")
     })
 }
 
 /// Spec: `org.freedesktop.appearance` `color-scheme` is type `u` (uint32).
-/// ashpd's `OwnedValue::from(ColorScheme)` serializes the integer literal as
+/// ashpd's `OwnedVariant::from(ColorScheme)` serializes the integer literal as
 /// signed `i`, which breaks Chromium/Electron (`PopVariantOfUint32` fails —
 /// GitHub Desktop logs dark_mode_manager_linux.cc "Failed to read color-scheme").
-fn owned_color_scheme(scheme: ColorScheme) -> OwnedValue {
+fn owned_color_scheme(scheme: ColorScheme) -> OwnedVariant {
     let value: u32 = match scheme {
         ColorScheme::PreferDark => 1,
         ColorScheme::PreferLight => 2,
         ColorScheme::NoPreference => 0,
     };
-    Value::from(value)
+    Variant::from(value)
         .try_into()
-        .unwrap_or_else(|_| OwnedValue::from(value))
+        .unwrap_or_else(|_| OwnedVariant::from(value))
 }
 
 fn namespace_allowed(namespaces: &[String], ns: &str) -> bool {
@@ -121,7 +121,7 @@ fn wm_namespace() -> Namespace {
     map
 }
 
-fn read_key(snapshot: &Snapshot, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
+fn read_key(snapshot: &Snapshot, namespace: &str, key: &str) -> Result<OwnedVariant, PortalError> {
     match (namespace, key) {
         (APPEARANCE_NAMESPACE, COLOR_SCHEME_KEY) => Ok(owned_color_scheme(snapshot.color_scheme)),
         (NS_WM, KEY_BUTTON_LAYOUT) => Ok(owned_string(SESSION_WM_BUTTON_LAYOUT)),
@@ -161,7 +161,7 @@ async fn emit_appearance(snapshot: &Snapshot) {
             COLOR_SCHEME_KEY,
             // Must be `u`, not ashpd's ColorScheme→`i` conversion (Chromium
             // DarkModeManagerLinux requires uint32).
-            Value::from(match snapshot.color_scheme {
+            Variant::from(match snapshot.color_scheme {
                 ColorScheme::PreferDark => 1u32,
                 ColorScheme::PreferLight => 2u32,
                 ColorScheme::NoPreference => 0u32,
@@ -175,7 +175,7 @@ async fn emit_appearance(snapshot: &Snapshot) {
         .emit_changed(
             NS_INTERFACE,
             KEY_GTK_THEME,
-            Value::from(snapshot.gtk_theme.as_str()),
+            Variant::from(snapshot.gtk_theme.as_str()),
         )
         .await
     {
@@ -185,7 +185,7 @@ async fn emit_appearance(snapshot: &Snapshot) {
         .emit_changed(
             NS_WM,
             KEY_BUTTON_LAYOUT,
-            Value::from(SESSION_WM_BUTTON_LAYOUT),
+            Variant::from(SESSION_WM_BUTTON_LAYOUT),
         )
         .await
     {
@@ -195,7 +195,7 @@ async fn emit_appearance(snapshot: &Snapshot) {
         .emit_changed(
             NS_INTERFACE,
             KEY_DECO_LAYOUT,
-            Value::from(SESSION_GTK_DECORATION_LAYOUT),
+            Variant::from(SESSION_GTK_DECORATION_LAYOUT),
         )
         .await
     {
@@ -203,7 +203,7 @@ async fn emit_appearance(snapshot: &Snapshot) {
     }
     if let Some(icon) = snapshot.icon_theme.as_deref()
         && let Err(err) = emitter
-            .emit_changed(NS_INTERFACE, KEY_ICON_THEME, Value::from(icon))
+            .emit_changed(NS_INTERFACE, KEY_ICON_THEME, Variant::from(icon))
             .await
     {
         tracing::warn!(%err, "portal: emit icon-theme failed");
@@ -269,7 +269,7 @@ impl SettingsImpl for MetisSettings {
         Ok(out)
     }
 
-    async fn read(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
+    async fn read(&self, namespace: &str, key: &str) -> Result<OwnedVariant, PortalError> {
         let snapshot = Snapshot::from_config();
         read_key(&snapshot, namespace, key)
     }

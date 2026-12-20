@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 /// Prefer `XDG_SESSION_ID`, then logind `GetSessionByPID`, then `/proc/self/sessionid`.
 pub fn resolve_session_id() -> Result<String, String> {
@@ -56,7 +56,7 @@ fn session_id_from_logind() -> Result<String, String> {
         )
         .await
         .map_err(|e| format!("logind proxy: {e}"))?;
-        let path: zbus::zvariant::OwnedObjectPath = proxy
+        let path: zbus::OwnedObjectPath = proxy
             .call("GetSessionByPID", &(std::process::id()))
             .await
             .map_err(|e| format!("GetSessionByPID: {e}"))?;
@@ -108,11 +108,11 @@ fn session_id_from_loginctl() -> Result<String, String> {
 
 /// Build a unix-session Subject map (also used if we need to re-register).
 #[allow(dead_code)]
-pub fn session_subject_details(session_id: &str) -> HashMap<String, OwnedValue> {
+pub fn session_subject_details(session_id: &str) -> HashMap<String, OwnedVariant> {
     let mut details = HashMap::new();
     details.insert(
         "session-id".to_string(),
-        zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::new(session_id.to_string()))
+        zbus::OwnedVariant::try_from(zbus::Variant::new(session_id.to_string()))
             .expect("session-id value"),
     );
     details

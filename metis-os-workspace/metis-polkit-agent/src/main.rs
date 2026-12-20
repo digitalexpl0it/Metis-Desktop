@@ -173,12 +173,10 @@ async fn register_agent(
 ) -> Result<zbus::Connection, String> {
     let agent = agent::AuthenticationAgent::new(helper, to_ui, from_ui);
     let connection = zbus::connection::Builder::system()
-        .map_err(|e| format!("system bus: {e}"))?
         .serve_at(OBJECT_PATH, agent)
-        .map_err(|e| format!("serve agent: {e}"))?
         .build()
         .await
-        .map_err(|e| format!("connect system bus: {e}"))?;
+        .map_err(|e| format!("connect system bus / serve agent: {e}"))?;
 
     let locale = glib::language_names()
         .first()
@@ -188,7 +186,7 @@ async fn register_agent(
     let mut details = std::collections::HashMap::new();
     details.insert(
         "session-id".to_string(),
-        zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::new(session_id.clone()))
+        zbus::OwnedVariant::try_from(zbus::Variant::new(session_id.clone()))
             .map_err(|e| format!("session-id value: {e}"))?,
     );
     let subject = Subject {

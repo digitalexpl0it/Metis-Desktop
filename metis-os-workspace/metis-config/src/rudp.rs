@@ -525,10 +525,14 @@ pub fn known_hosts_remove(host_port: &str) -> std::io::Result<bool> {
     Ok(removed)
 }
 
+/// Create `rudp/` (host TLS key, `known_hosts`) as `0700`, tightening an
+/// existing directory left at the default `0755`.
 pub fn ensure_rudp_dir() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     super::ensure_config_dirs()?;
-    std::fs::create_dir_all(rudp_dir())?;
-    Ok(())
+    let dir = rudp_dir();
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
 }
 
 pub fn load_rudp_config() -> RudpConfig {

@@ -20,6 +20,9 @@ const HOST_NAMES: &[&str] = &["metis-rdp-host"];
 const PASSWORD_FILE: &str = "rdp-password";
 /// Sanity cap for the RDP login name and password (bytes).
 const MAX_CREDENTIAL_LEN: usize = 256;
+/// The native host checks this password itself (no PAM lockout behind it) and
+/// listens on the network, so refuse trivially guessable ones.
+const MIN_PASSWORD_LEN: usize = 8;
 const CREDENTIALS_REQUIRED: &str = "Set RDP credentials before enabling remote desktop";
 
 fn is_executable(path: &Path) -> bool {
@@ -125,6 +128,11 @@ fn validate_username(username: &str) -> Result<String, String> {
 fn validate_password(password: &str) -> Result<(), String> {
     if password.is_empty() {
         return Err("Password must not be empty".into());
+    }
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters"
+        ));
     }
     if password.len() > MAX_CREDENTIAL_LEN {
         return Err("Password is too long".into());
@@ -344,7 +352,6 @@ fn start_host() -> Result<(), String> {
     }
 
     let child = Command::new(&bin)
-        .env("METIS_PORTAL_AUTO_APPROVE", "1")
         .env("METIS_RDP_PORT", DEFAULT_PORT.to_string())
         .env("METIS_RDP_USERNAME", &username)
         // The password file is authoritative; do not inherit an override.
@@ -397,11 +404,19 @@ fn stop_host() -> Result<(), String> {
 pub fn enable() -> Result<(), String> {
     // Same gate as GRD: refuse without credentials (even if a host is already up).
     ensure_credentials()?;
-    start_host()?;
-    let mut cfg = load_remote_config();
+    // Persist `enabled` before spawning: metis-portal only skips the capture
+    // prompt for the host while remote.json says sharing is on.
+    let previous = load_remote_config();
+    let mut cfg = previous.clone();
     cfg.backend = RemoteBackend::MetisNative;
     cfg.enabled = true;
     save_remote_config(&cfg).map_err(|e| e.to_string())?;
+    if let Err(err) = start_host() {
+        if let Err(revert) = save_remote_config(&previous) {
+            tracing::warn!(%revert, "native RDP: could not restore remote.json after failed start");
+        }
+        return Err(err);
+    }
 
     let lan_only = cfg.lan_only;
     std::thread::Builder::new()
@@ -491,10 +506,10 @@ mod tests {
             Some("s3cret pass ")
         );
         // Overwrite is atomic and leaves no temp files behind.
-        write_password_in(&dir, "other").expect("rewrite");
+        write_password_in(&dir, "other pass").expect("rewrite");
         assert_eq!(
             read_password_in(&dir).expect("read").as_deref(),
-            Some("other")
+            Some("other pass")
         );
         let leftovers = fs::read_dir(&dir)
             .expect("ls")
@@ -550,7 +565,8 @@ mod tests {
         assert!(validate_password("a\nb").is_err());
         assert!(validate_password("a\0b").is_err());
         assert!(validate_password(&"x".repeat(MAX_CREDENTIAL_LEN + 1)).is_err());
-        assert!(validate_password("ok pass").is_ok());
+        assert!(validate_password("short").is_err());
+        assert!(validate_password("ok pass!").is_ok());
     }
 
     #[test]

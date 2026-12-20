@@ -1302,7 +1302,10 @@ unlocks the Metis PAM lock so you need not type into the lock UI again.
 Third-party lockers are never cleared by RUDP; other allowlisted users never
 unlock and cannot inject input while locked. Classic RDP still pauses listen on
 lock (separate from Metis Remote). Failed PAM attempts are rate-limited per peer
-IP (`rate_limited` reject).
+(IPv4 address or IPv6 `/64`), per allowlisted username (10 failures in 10 minutes
+locks that user out for 5 minutes from every address) and host-wide
+(`rate_limited` reject). A login must complete within 20 seconds. Usernames that
+are not on the allowlist get the same `auth_failed` as a wrong password.
 
 **Audio.** While a Viewer session is connected, Metis Remote captures the host
 **default sink monitor** (system audio via Pulse/PipeWire-pulse), encodes Opus,
@@ -1441,10 +1444,14 @@ defaults to **Settings → Remote access** + Metis native RDP (`metis-rdp-host` 
 serves RDP on port 3389. GNOME Remote Desktop remains an optional backend.
 Native RDP **requires credentials**: set a username/password under Remote access
 (or `metis-remote native set-credentials <user>` with the password on stdin)
-before enabling. The password is stored only in
+before enabling. The password must be at least **8 characters**. It is stored only in
 `$XDG_RUNTIME_DIR/metis/rdp-password` (mode 0600, cleared at logout — set it
 again after signing back in); the username is saved in `remote.json`. The host
-refuses to start, and rejects every login, when no password is configured.
+refuses to start, and rejects every login, when no password is configured. It
+accepts TLS-secured connections only (legacy RDP encryption is disabled), and
+after 5 failed logins within a minute it refuses all logins for 60 seconds.
+The portal skips its screen-share prompt only for this host process, and only
+while remote access is enabled. Sandboxed (Flatpak/Snap) apps are always asked.
 
 1. Install a FreeRDP client on the machine that will connect (Ubuntu):
    `sudo apt install freerdp3-wayland`  
