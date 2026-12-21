@@ -118,7 +118,8 @@ Gamescope **4** and native remote **3** landed.
 Phase 24/25 **live validation** still human/two-machine (Gaming / CAD / Blender /
 Movie / Everyday + mic allow/deny/lock / Sound mute); agent prep 2026-11-14
 installed session + audio/protocol smoke. Webcam / AEC deferred. Colour **M2**
-still blocked on wayland-rs#996. Metis file manager **on hold**.
+still blocked on the wayland-rs#949 fix (#996 closed; fix PR #1003 opened
+2026-12-20). Metis file manager **on hold**.
 
 ### Product backlog — Themes, icons, default apps (2026-10-18)
 
@@ -896,8 +897,19 @@ Phase 3) — none of these are possible under the nested winit dev session.
       [Smithay/wayland-rs#949](https://github.com/Smithay/wayland-rs/issues/949)
       (local copy:
       [`docs/upstream/wayland-rs-server-objectdata-uaf.md`](../docs/upstream/wayland-rs-server-objectdata-uaf.md)).
-      **Follow-up when revisited:** ASAN build to pin the faulting allocation;
-      after upstream fix, default-on gate + Chromium/Cursor retest.
+      **Corrected root cause (2026-12-20):** the id-reuse theory above (and the
+      fix proposed in wayland-rs#996) was wrong. `resource_dispatcher` writes the
+      handler's returned object data into the new object's user data **after**
+      the handler already destroyed that object (`get_information` ends with
+      the destructor event `info.done()`), i.e. a write into freed memory
+      (`mod.rs:1651` on 0.3.17; same bug in `global_bind` and on wayland-rs
+      master). Proven with an upstream regression test (SIGSEGV on server/sys,
+      panic on server/rs, still SIGSEGV with #996), valgrind, gdb, and nested
+      Metis + Chrome (unpatched SIGSEGV in ~1.5 s; patched clean, 11 min
+      Chrome run). Fix PR:
+      [wayland-rs#1003](https://github.com/Smithay/wayland-rs/pull/1003)
+      (v0.31.x backport offered; #996 closed). Remaining: merge + 0.3.x
+      release + smithay bump, then default-on gate and DRM retest.
       Mode-set / VT resume re-apply for CRTC gamma + HDR blobs is **wired**;
       VT also invalidates LUT/HDR GL atlases (2026-07-26). Hardware QA across a
       real mode-set/VT switch remains welcome.
@@ -2761,7 +2773,7 @@ remain deferred (`pts_us` still reserved).
 ## Phase 26 — Desktop search + taskbar peeks
 
 Opened **2026-11-14** while Phase 24/25 live Remote validation remains
-human-gated and colour **M2** waits on wayland-rs#996. Goal: system file +
+human-gated and colour **M2** waits on the wayland-rs#949 fix. Goal: system file +
 **content** search from the edge bar (Metis-owned **Tantivy** indexer with
 **categories + tags**), plus live window previews when hovering running apps
 on the taskbar.
