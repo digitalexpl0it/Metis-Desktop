@@ -1,6 +1,10 @@
 //! Session startup applications — master toggle + ordered desktop-id list.
 //! Persists to `~/.config/metis/startup.json` (compositor reads at session start).
 //! Also hosts the crash-restore preference (`session.json`).
+//!
+//! Flatpak apps can add themselves through the Background portal while this page
+//! is open, so every change is a locked read-modify-write of the file on disk
+//! and the list reloads whenever the page is shown.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,7 +26,8 @@ pub fn build() -> gtk::Widget {
 
     let hint = gtk::Label::new(Some(&tr(
         "Applications listed here launch once after you sign in. Nothing starts \
-         until you add apps. Custom command lines are not supported.",
+         until you add apps. Custom command lines are not supported; sandboxed \
+         (Flatpak) apps you allow to start automatically appear here too.",
     )));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
@@ -64,8 +69,12 @@ pub fn build() -> gtk::Widget {
     {
         let cfg = cfg.clone();
         master.connect_active_notify(move |s| {
-            cfg.borrow_mut().enabled = s.is_active();
-            persist(&cfg.borrow());
+            let on = s.is_active();
+            edit(&cfg, |c| {
+                let changed = c.enabled != on;
+                c.enabled = on;
+                changed
+            });
         });
     }
 
@@ -88,6 +97,20 @@ pub fn build() -> gtk::Widget {
     content.append(&list_card);
 
     rebuild_list(&list, &cfg);
+
+    {
+        let cfg = cfg.clone();
+        let list = list.clone();
+        let master = master.clone();
+        scroller.connect_map(move |_| {
+            *cfg.borrow_mut() = metis_config::load_startup_config();
+            let enabled = cfg.borrow().enabled;
+            if master.is_active() != enabled {
+                master.set_active(enabled);
+            }
+            rebuild_list(&list, &cfg);
+        });
+    }
 
     {
         let cfg = cfg.clone();
@@ -147,7 +170,20 @@ fn rebuild_list(list: &gtk::ListBox, cfg: &Rc<RefCell<StartupConfig>>) {
         name.set_xalign(0.0);
         name.add_css_class("heading");
         labels.append(&name);
-        if meta.is_none() {
+        if let Some(portal) = &entry.portal {
+            let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let badge = gtk::Label::new(Some(&tr("Added by the app")));
+            badge.add_css_class("metis-settings-badge");
+            let command = metis_config::portal_autostart_argv(portal)
+                .map(|argv| argv.join(" "))
+                .unwrap_or_default();
+            badge.set_tooltip_text(Some(&tr(&format!(
+                "Requested by the app through the Background portal. Runs sandboxed: {command}"
+            ))));
+            chips.append(&badge);
+            labels.append(&chips);
+        }
+        if meta.is_none() && entry.portal.is_none() {
             let missing = gtk::Label::new(Some(&tr("App not found — will be skipped at login")));
             missing.set_xalign(0.0);
             missing.add_css_class("metis-settings-hint");
@@ -168,10 +204,13 @@ fn rebuild_list(list: &gtk::ListBox, cfg: &Rc<RefCell<StartupConfig>>) {
             let list = list.clone();
             let id = entry.id.clone();
             enable.connect_state_set(move |_, state| {
-                if let Some(e) = cfg.borrow_mut().entries.iter_mut().find(|e| e.id == id) {
-                    e.enabled = state;
-                }
-                persist(&cfg.borrow());
+                edit(&cfg, |c| match c.entries.iter_mut().find(|e| e.id == id) {
+                    Some(e) if e.enabled != state => {
+                        e.enabled = state;
+                        true
+                    }
+                    _ => false,
+                });
                 rebuild_list(&list, &cfg);
                 glib::Propagation::Proceed
             });
@@ -186,8 +225,11 @@ fn rebuild_list(list: &gtk::ListBox, cfg: &Rc<RefCell<StartupConfig>>) {
             let list = list.clone();
             let id = entry.id.clone();
             remove.connect_clicked(move |_| {
-                cfg.borrow_mut().entries.retain(|e| e.id != id);
-                persist(&cfg.borrow());
+                edit(&cfg, |c| {
+                    let before = c.entries.len();
+                    c.entries.retain(|e| e.id != id);
+                    c.entries.len() != before
+                });
                 rebuild_list(&list, &cfg);
             });
         }
@@ -314,18 +356,18 @@ fn refill_picker(
             let popover = popover.clone();
             let id = app.id.clone();
             btn.connect_clicked(move |_| {
-                {
-                    let mut c = cfg.borrow_mut();
+                edit(&cfg, |c| {
                     if c.entries.iter().any(|e| e.id == id) {
-                        return;
+                        return false;
                     }
                     c.entries.push(StartupEntry {
                         id: id.clone(),
                         enabled: true,
                         delay_seconds: 0,
+                        portal: None,
                     });
-                }
-                persist(&cfg.borrow());
+                    true
+                });
                 rebuild_list(&list, &cfg);
                 popover.popdown();
             });
@@ -335,10 +377,13 @@ fn refill_picker(
     }
 }
 
-fn persist(cfg: &StartupConfig) {
-    if let Err(err) = metis_config::save_startup_config(cfg) {
+/// Apply `change` to the on-disk config under the startup lock, then refresh
+/// the page's copy so changes made meanwhile (e.g. by the portal) are kept.
+fn edit(cfg: &Rc<RefCell<StartupConfig>>, change: impl FnOnce(&mut StartupConfig) -> bool) {
+    if let Err(err) = metis_config::update_startup_config_locked(change) {
         tracing::warn!(%err, "failed to save startup.json");
     }
+    *cfg.borrow_mut() = metis_config::load_startup_config();
 }
 
 fn persist_session(cfg: &metis_config::SessionConfig) {

@@ -1516,7 +1516,11 @@ impl MetisState {
                 );
                 continue;
             }
-            match metis_config::resolve_desktop_launch_argv(&entry.id) {
+            let argv = match &entry.portal {
+                Some(portal) => metis_config::portal_autostart_argv(portal),
+                None => metis_config::resolve_desktop_launch_argv(&entry.id),
+            };
+            match argv {
                 Some(argv) => {
                     let delay = Duration::from_secs(u64::from(entry.delay_seconds))
                         + Duration::from_millis(u64::from(stagger_i) * 120);

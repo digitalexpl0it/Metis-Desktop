@@ -169,13 +169,18 @@ pub fn reload_locale_async() {
     });
 }
 
-/// Re-read `gaming.json` and apply graphics/offload preferences live.
+/// Re-read `gaming.json` and apply graphics/offload preferences live, and
+/// refresh the `metis-game-run` Steam wrapper presets.
 pub fn reload_gaming_async() {
     std::thread::spawn(|| {
         if let Err(err) = send_command(CompositorCommand::ReloadGaming) {
             tracing::debug!(%err, "failed to reload gaming config via compositor IPC");
         }
         send("reload-gaming");
+        let cfg = metis_config::load_gaming_config();
+        if let Err(err) = metis_config::render_steam_wrappers(&cfg) {
+            tracing::warn!(%err, "failed to render steam wrapper presets");
+        }
     });
 }
 

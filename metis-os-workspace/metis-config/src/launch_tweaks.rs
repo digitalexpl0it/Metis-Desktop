@@ -73,6 +73,24 @@ pub fn steam_app_id_from_argv(argv: &[String]) -> Option<u32> {
     None
 }
 
+/// Insert `args` right after `-applaunch <id>`, skipping ones already present.
+/// `steam://` URL launches are left alone (the launch option handles them).
+fn insert_applaunch_args(argv: &mut Vec<String>, args: &[String]) {
+    let Some(pos) = argv.iter().position(|a| {
+        a.eq_ignore_ascii_case("-applaunch") || a.eq_ignore_ascii_case("--applaunch")
+    }) else {
+        return;
+    };
+    let mut at = (pos + 2).min(argv.len());
+    for arg in args {
+        if argv[pos..].iter().any(|a| a == arg) {
+            continue;
+        }
+        argv.insert(at, arg.clone());
+        at += 1;
+    }
+}
+
 fn argv_already_gamescope(argv: &[String]) -> bool {
     argv.first()
         .map(|p| {
@@ -105,6 +123,24 @@ pub fn apply_steam_launch_tweaks(argv: &[String], cfg: &GamingConfig) -> LaunchT
 
     if cfg.mangohud_for_games && binary_in_path("mangohud") {
         out.env.push(("MANGOHUD".into(), "1".into()));
+    }
+
+    // Per-game fix preset. Arguments after `-applaunch <id>` reach the game even
+    // when Steam is already running; env only applies when this spawn starts
+    // Steam (the `metis-game-run` launch option covers the rest). The
+    // compositor's own dGPU routing already covers Steam spawns, so no offload
+    // env is passed here.
+    if let Some(app_id) = steam_app_id_from_argv(&out.argv) {
+        let plan = crate::resolve_game_launch(app_id, cfg, None);
+        for (k, v) in plan.env {
+            if k == "MANGOHUD" && !binary_in_path("mangohud") {
+                continue;
+            }
+            if !out.env.iter().any(|(existing, _)| *existing == k) {
+                out.env.push((k, v));
+            }
+        }
+        insert_applaunch_args(&mut out.argv, &plan.suffix);
     }
 
     if argv_already_gamescope(&out.argv) || !binary_in_path("gamescope") {
@@ -168,6 +204,48 @@ mod tests {
             steam_app_id_from_argv(&["steam".into(), "-gamepadui".into()]),
             None
         );
+    }
+
+    #[test]
+    fn preset_args_follow_applaunch_id_once() {
+        let cfg = GamingConfig {
+            steam_launch_presets: vec![crate::SteamLaunchPreset {
+                steam_app_id: crate::CYBERPUNK_2077_APP_ID,
+                enabled: true,
+                preset: "cyberpunk-red-engine".into(),
+            }],
+            ..GamingConfig::default()
+        };
+        let argv: Vec<String> = vec![
+            "steam".into(),
+            "-applaunch".into(),
+            "1091500".into(),
+            "-windowed".into(),
+        ];
+        let tweaked = apply_steam_launch_tweaks(&argv, &cfg);
+        let tail = &tweaked.argv[tweaked.argv.len() - 4..];
+        assert_eq!(
+            tail,
+            ["-applaunch", "1091500", "--launcher-skip", "-windowed"]
+        );
+        assert!(
+            tweaked
+                .env
+                .contains(&("PROTON_ENABLE_WAYLAND".into(), "1".into()))
+        );
+        let again = apply_steam_launch_tweaks(&tweaked.argv, &cfg);
+        assert_eq!(
+            again
+                .argv
+                .iter()
+                .filter(|a| *a == "--launcher-skip")
+                .count(),
+            1
+        );
+
+        let url: Vec<String> = vec!["steam".into(), "steam://rungameid/1091500".into()];
+        let tweaked = apply_steam_launch_tweaks(&url, &cfg);
+        assert!(!tweaked.argv.iter().any(|a| a == "--launcher-skip"));
     }
 
     #[test]

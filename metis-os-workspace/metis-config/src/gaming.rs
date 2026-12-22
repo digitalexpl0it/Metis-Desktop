@@ -100,6 +100,10 @@ pub struct GamingConfig {
     /// `gamescope --` for that spawn only.
     #[serde(default)]
     pub gamescope_big_picture: bool,
+    /// Per-game fix presets (catalog in `steam_presets`), applied through the
+    /// `metis-game-run` launch option and Metis-spawned Steam launches.
+    #[serde(default)]
+    pub steam_launch_presets: Vec<crate::SteamLaunchPreset>,
 }
 
 fn default_true() -> bool {
@@ -119,6 +123,7 @@ impl Default for GamingConfig {
             extra_steam_paths: Vec::new(),
             mangohud_for_games: false,
             gamescope_big_picture: false,
+            steam_launch_presets: Vec::new(),
         }
     }
 }
@@ -228,6 +233,9 @@ fn sanitize(cfg: GamingConfig) -> GamingConfig {
     }
     profiles.sort_by_key(|p| p.steam_app_id);
     out.gamescope_profiles = profiles;
+    out.steam_launch_presets = crate::steam_presets::sanitize_steam_launch_presets(std::mem::take(
+        &mut out.steam_launch_presets,
+    ));
     out
 }
 

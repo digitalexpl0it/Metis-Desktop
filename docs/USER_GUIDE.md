@@ -517,8 +517,41 @@ Flatpak setup in `~/.config/metis/gaming.json` instead of env-var recipes:
   the binary is on `PATH`, Metis sets `MANGOHUD=1` or prefixes `gamescope --`.
   **Per-app Gamescope profiles** (Settings → Gaming → Gamescope profiles, or
   `gamescope_profiles` in `gaming.json`) wrap Metis-spawned
-  `steam -applaunch <id>` / `steam://rungameid/<id>` with `gamescope [flags] --`.
-  These never write Steam Properties or Launch Options.
+  `steam -applaunch <id>` / `steam://rungameid/<id>` with `gamescope [flags] --`,
+  and also apply to launches from Steam itself when the game uses the Metis
+  launch option (see **Game fixes** below).
+- **Game fixes** (Settings → Gaming → Game fixes, or `steam_launch_presets` in
+  `gaming.json`) — packaged per-game fixes keyed by Steam app id. Each entry
+  has an on/off switch and a fix preset:
+  - **Cyberpunk 2077 / RED Engine** — dGPU offload on hybrid laptops,
+    `PROTON_ENABLE_WAYLAND=1`,
+    `VKD3D_DISABLE_EXTENSIONS=VK_KHR_opacity_micromap,VK_KHR_present_wait`, and
+    `--launcher-skip`. Suggested automatically when Cyberpunk (1091500) is
+    installed.
+  - **Discrete GPU (PRIME)**, **Proton native Wayland**, and **MangoHud
+    overlay**.
+
+  Steam does not pass environment variables from Metis to games when Steam is
+  already running, so fixes are delivered by a small wrapper,
+  `metis-game-run`. Metis installs it in `~/.local/share/metis/steam/` (and in
+  `~/.var/app/com.valvesoftware.Steam/data/metis/steam/` for Flatpak Steam),
+  with one preset file per configured game. Add it to a game once:
+  - **Copy** the launch option shown on the card (for example
+    `"/home/you/.local/share/metis/steam/metis-game-run" %command%`) into Steam →
+    game → Properties → Launch Options. Any options you already have stay; put
+    the wrapper before `%command%`.
+  - Or quit Steam and press **Apply to Steam**. Metis edits that game's Launch
+    Options in every `localconfig.vdf` it finds, keeps your existing options,
+    and saves a backup next to the file (`localconfig.vdf.metis-bak-<time>`,
+    newest three kept). **Remove from Steam** takes the wrapper out again. Both
+    buttons are disabled while Steam runs, because Steam rewrites the file on
+    exit.
+
+  The card shows **Launch option set** or **Launch option missing** for each
+  game. Without the launch option, only games Metis starts itself
+  (`steam -applaunch <id>`) get the extra arguments. Changing a fix or turning
+  it off takes effect at the next launch, with no Steam edit needed. Set
+  `METIS_GAME_RUN_DEBUG=1` in the launch options to log what the wrapper does.
 - **Optimize for gaming** — Flatpak overrides + input-group Fix.
 - **Run gaming setup** — live checklist dashboard (Steam, Vulkan, controllers,
   GameMode, GPU mode, NVIDIA when needed, Flatpak). Ready / Needs attention
@@ -1166,6 +1199,13 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   command lines). Master switch plus per-app enable toggles. The compositor
   starts them ~2 seconds after the session begins (skipped during onboarding
   or while the session is locked). Changes apply on the next login.
+  Flatpak apps can ask to start at login themselves through the Background
+  portal (for example a chat app's "Launch at startup" option). After you
+  agree in the portal prompt, the app shows up here with an **Added by the
+  app** chip; hover it to see the command. These entries always run inside
+  the app's sandbox (`flatpak run --command=… <app id>`). You can switch them
+  off or remove them like any other entry, and the app can remove itself.
+  Requests from apps that aren't installed Flatpaks are refused.
 - **Remote access** — desktop session sharing over RDP to your **live** Metis
   session. Default host is **Metis native RDP** (`metis-rdp-host`); GNOME Remote
   Desktop remains optional. Set credentials via a top-slide password sheet, copy
@@ -1700,14 +1740,14 @@ mod preference is set yet. On a real Metis session, the default modifier is Supe
 | `input.json` | Mouse, touchpad, keyboard layout/repeat, and scroll-strip kinetic (`scroll_strip`) (compositor live-reload) |
 | `keybinds.json` | Desktop shortcuts (chords → actions); browse in Settings → Shortcuts, edit under Keyboard → Shortcuts |
 | `power.json` | Power profile, idle blank/suspend timeouts, lid-close action, dim-on-battery (compositor overlay) |
-| `startup.json` | Session startup apps: master enable + desktop ids (empty by default; Settings → Startup) |
+| `startup.json` | Session startup apps: master enable + desktop ids (empty by default; Settings → Startup). Entries added by Flatpak apps through the Background portal carry a `portal` object (`app_id`, `commandline`, `dbus_activatable`) and are launched sandboxed |
 | `session.json` | Crash recovery: `restore_on_crash` (default on; Settings → Startup → Crash recovery) |
 | `updates.json` | Software updates prefs: enabled, check interval, snooze, notify, auto-install security, PackageKit/Flatpak/fwupd sources, last check/error |
 | *(cache)* `~/.cache/metis/updates-snapshot.json` | Pending update list shared by Settings Check now, the edge-bar badge, and the updater |
 | `remote.json` | Classic RDP / third-party desktop sharing: enabled, backend (`gnome_rdp` default / `rustdesk` / `metis_native`), auto-start, LAN-only + firewall state |
 | `rudp.json` | Metis Remote (RUDP): enabled, UDP port (default 7843), LAN-only + firewall status, `unlock_session_on_auth`, `allow_mic_uplink` (default false), `allowed_users` (PAM), `stream_quality` (`performance` / `high` / `medium` / `low`), `encoder` / `codec` / `bitrate_kbps`; host TLS under `rudp/host.{crt,key}` + fingerprint |
 | `dashboard.json` | Control Center: enabled, widgets, height %, refresh, confirm-before-kill, process monitor |
-| `gaming.json` | Graphics mode, on-battery iGPU preference, auto performance/GameMode, Flatpak GPU env, `extra_steam_paths`, Metis MangoHud/Gamescope toggles, per-appid `gamescope_profiles` |
+| `gaming.json` | Graphics mode, on-battery iGPU preference, auto performance/GameMode, Flatpak GPU env, `extra_steam_paths`, Metis MangoHud/Gamescope toggles, per-appid `gamescope_profiles`, per-appid `steam_launch_presets` (`steam_app_id`, `enabled`, `preset`) for Game fixes |
 | `gaming-flatpak.json` | Record of applied Flatpak gaming overrides (managed by `metis-gaming`) |
 | `game-rules.json` | Float / fullscreen rules for games and launchers (built-in defaults if absent) |
 | `outputs.json` | Per-output scale, resolution/refresh, arrangement (`layout_x`/`layout_y`), `display_mode` / `mirror_source`, VRR / HDR toggles, night-light prefs |
@@ -1765,7 +1805,7 @@ changes live.
 | Flatpak app missing from the launcher | Metis adds the Flatpak `exports/share` dirs to `XDG_DATA_DIRS` at session start — re-run `./run-metis.sh --install-session` and log out/in if you installed the session before 2026-07-03. Verify with `echo $XDG_DATA_DIRS \| tr ':' '\n' \| grep flatpak` inside the session |
 | Flatpak game: no controller | `flatpak override --user --device=all <app-id>`; confirm user is in `input` group |
 | Steam / Proton game black screen or wrong GPU | Install 32-bit Vulkan (`i386` + `mesa-vulkan-drivers:i386`). Metis auto-forwards its render GPU to clients and auto-offloads game/Steam launches to a discrete GPU when present (`METIS_GAME_GPU` = igpu, dgpu, or off). Per-game, override with `DRI_PRIME=1 %command%` / `prime-run %command%` (or NVIDIA offload vars). Session-wide, set `METIS_DRM_DEVICE=/dev/dri/cardN`; disable fullscreen optimizations per-game. If a title opens then dies in a few seconds under **Isolated X11**, try Settings → Gaming → turn **Isolated X11** off and restart Steam; capture `PROTON_LOG=1 %command%` → `~/steam-<appid>.log` |
-| Proton game flashes a small black box then quits (Cyberpunk / RED Engine) | Rebuild/reinstall the compositor: Metis no longer restores a shared `steam_app_*` size or resizes Proton windows on first map (REDlauncher and the game share one WM_CLASS). Keep **Isolated X11** off. Optional Launch Options: `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only PROTON_LOG=1 %command%` → `~/steam-1091500.log`. `gamescope -f -- %command%` also helps if installed. |
+| Proton game flashes a small black box then quits (Cyberpunk / RED Engine) | Rebuild/reinstall the compositor: Metis no longer restores a shared `steam_app_*` size or resizes Proton windows on first map (REDlauncher and the game share one WM_CLASS). Keep **Isolated X11** off. Then in Settings → Gaming → **Game fixes**, use the suggested **Cyberpunk 2077 / RED Engine** fix and add the Metis launch option (Copy, or Apply to Steam with Steam closed). For a log, put `PROTON_LOG=1` before the wrapper in Launch Options → `~/steam-1091500.log`. A Gamescope profile for 1091500 (`-f`) also helps if gamescope is installed. |
 | Store launcher grey full-desk cover (REDlauncher, etc.) | Metis no longer auto-fullscreens embedded store UIs that share `steam_app_*`. Rebuild/restart the session after that fix. The real game window may still need the GPU / Isolated X11 steps above if it exits immediately |
 | Game window borderless and clipped off-screen | Rebuild/reinstall compositor (2026-08-08 placement fix). Prefer exclusive fullscreen in-game, or `Super`+`Shift`+`F`. Adjust `game-rules.json` if a title should not auto-fullscreen |
 | Steam splash expands/shrinks and never loads | Fixed 2026-08-08: launcher windows are excluded from game borderless re-placement. Rebuild/reinstall and restart the Metis session; `pkill steam` if a stuck client remains |

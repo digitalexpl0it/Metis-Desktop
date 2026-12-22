@@ -390,7 +390,10 @@ Sequenced leftover stretch after Phases 1–15. See plan *Optional stretch backl
 - [x] Settings → System → **Startup** — master toggle, list, app picker (no custom CLI)
 - [x] Compositor delayed one-shot spawn after shell (~2s); skip if onboarding incomplete
 - [x] USER_GUIDE / CHANGELOG / config table
-- [ ] Portal `Background.enable_autostart` — deferred (stub still returns false)
+- [x] Portal `Background.enable_autostart` — confined Flatpak entries stored
+      as `portal` entries in `startup.json` (flock shared with Settings),
+      launched via `flatpak run --command=…`; Settings shows an
+      "Added by the app" chip
 
 ### Wave 6 — Edge bar polish
 - [x] `bar_fill` — theme / solid / gradient + direction
@@ -1134,9 +1137,9 @@ Mode. Track compatibility either way:
       `handlers/compositor.rs`). **Verified on hardware:** Hytale **High** runs
       perfectly under Metis after the fix. Remaining if needed: profile Proton/
       cross-GPU PRIME titles separately (dGPU render → iGPU scanout).
-- [ ] **Settings → Gaming: per-game injection catalog** — see Phase 11 deferred
+- [x] **Settings → Gaming: per-game injection catalog** — see Phase 11
       **Per-title Steam launch injection UI** (toggle + preset dropdown per
-      Steam appid; Cyberpunk/RED Engine first).
+      Steam appid; Cyberpunk/RED Engine first). Landed as **Game fixes**.
 
 ---
 
@@ -1667,7 +1670,14 @@ and GameMode; session-wide auto-optimize on first login without user clicking
 **Optimize now**; **Settings → Power → Dim on battery** compositor hook
 (preference saved in `power.json` today).
 
-- [ ] **Per-title Steam launch injection UI (ProtonDB / Metis fixes)** — Settings →
+- [x] **Per-title Steam launch injection UI (ProtonDB / Metis fixes)** — landed as
+      Settings → Gaming → **Game fixes**: `steam_launch_presets` in `gaming.json`,
+      catalog in `metis-config::steam_presets`, delivered by the
+      `metis-game-run %command%` wrapper (per-appid preset confs rendered by
+      Settings / `metis-gamingd`, native + Flatpak Steam) plus `-applaunch`
+      args on Metis spawns; copy button + opt-in **Apply to Steam**
+      (`localconfig.vdf`, Steam closed, backups). Still open: shader-override
+      paths and growing the catalog. Original scope: Settings →
       Gaming tab listing known Steam appids with a **toggle to auto-apply** Metis
       launch injection (env + argv prefixes Metis owns on spawn — not silent Steam
       VDF writes unless the user opts in). Each row: enable switch + **dropdown**

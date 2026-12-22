@@ -40,6 +40,11 @@ pub mod screenshot;
 pub mod search;
 pub mod session;
 pub mod startup;
+pub mod steam_launch;
+pub mod steam_paths;
+pub mod steam_presets;
+pub mod steam_vdf;
+pub mod steam_wrapper;
 pub mod theme;
 pub mod updates;
 pub mod viewer;
@@ -599,9 +604,22 @@ pub use search::{
     search_config_path,
 };
 pub use startup::{
-    StartupConfig, StartupEntry, load_startup_config, resolve_desktop_launch_argv,
-    sanitize_startup_config, save_startup_config, startup_config_path,
+    PortalAutostart, StartupConfig, StartupEntry, is_valid_flatpak_app_id, load_startup_config,
+    portal_autostart_argv, portal_entry_id, remove_portal_autostart, resolve_desktop_launch_argv,
+    sanitize_portal_autostart, sanitize_startup_config, save_startup_config, startup_config_path,
+    update_startup_config_locked, upsert_portal_autostart,
 };
+pub use steam_launch::{
+    LaunchOptionStatus, SteamLaunchError, apply_wrapper_launch_option, launch_option_status,
+    remove_wrapper_launch_option,
+};
+pub use steam_paths::{InstalledGame, SteamFlavor, installed_games, steam_running};
+pub use steam_presets::{
+    CYBERPUNK_2077_APP_ID, GameLaunchPlan, STEAM_FIX_PRESETS, SteamFixPreset, SteamLaunchPreset,
+    configured_steam_app_ids, is_safe_env_key, is_safe_launch_token, resolve_game_launch,
+    steam_fix_preset, suggested_steam_fix_preset,
+};
+pub use steam_wrapper::{render_steam_wrappers, target_flavors, wrapper_launch_option};
 pub use theme::{SemanticColors, ThemeMode, ThemeTokens};
 pub use updates::{
     UpdateSources, UpdatesConfig, load_updates_config, sanitize_updates_config,

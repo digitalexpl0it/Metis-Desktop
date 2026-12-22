@@ -815,6 +815,34 @@ pub fn build_settings_chrome_stylesheet(theme: &ThemeTokens) -> String {
             font-size: 12px;
             padding: 0 16px 12px;
         }}
+        .metis-settings-badge {{
+            font-size: 11px;
+            font-weight: 600;
+            color: {accent};
+            background-color: color-mix(in srgb, {accent} 14%, transparent);
+            border: 1px solid color-mix(in srgb, {accent} 40%, transparent);
+            border-radius: 999px;
+            padding: 1px 8px;
+        }}
+        .metis-settings-badge.success {{
+            color: {success};
+            background-color: color-mix(in srgb, {success} 14%, transparent);
+            border-color: color-mix(in srgb, {success} 40%, transparent);
+        }}
+        .metis-settings-badge.muted {{
+            color: {muted};
+            background-color: color-mix(in srgb, {muted} 12%, transparent);
+            border-color: color-mix(in srgb, {muted} 35%, transparent);
+        }}
+        .metis-settings-code {{
+            font-family: monospace;
+            font-size: 12px;
+            color: {text};
+            background-color: {raised};
+            border: 1px solid {border};
+            border-radius: {rs}px;
+            padding: 6px 10px;
+        }}
         .metis-keybind-chord {{
             font-family: monospace;
             font-size: 12px;

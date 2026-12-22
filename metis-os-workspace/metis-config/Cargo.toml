@@ -10,6 +10,7 @@ description = "Shared Metis configuration types, file IO, and theme tokens (no G
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+thiserror = { workspace = true }
 directories = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 sha2 = "0.11"

@@ -7,6 +7,22 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+### Added
+
+- **Flatpak apps can start at login.** "Launch at startup" options in Flatpak
+  apps now work through the Background portal. After you agree, the app is
+  listed in Settings → Startup with an **Added by the app** chip and always
+  runs inside its sandbox. You can turn it off or remove it there.
+- **Game fixes** in Settings → Gaming: packaged per-game fixes keyed by Steam
+  app id, each with an on/off switch. The first is Cyberpunk 2077 / RED Engine
+  (dGPU offload, Proton Wayland, VKD3D extension workaround,
+  `--launcher-skip`), plus dGPU offload, Proton Wayland and MangoHud presets.
+  Fixes reach games through a new `metis-game-run` launch-option wrapper. You
+  can copy the option into Steam, or quit Steam and use **Apply to Steam**,
+  which edits `localconfig.vdf`, keeps your existing options and saves a backup.
+  Gamescope profiles now apply to games launched from Steam too, once the game
+  uses the wrapper.
+
 ### Changed
 
 - **Window titles and lock screen text are now properly shaped.** Arabic letters

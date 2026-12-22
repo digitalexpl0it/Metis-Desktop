@@ -1,5 +1,6 @@
 //! Gaming Platform 2.0 — graphics mode, health checks, devices, and optimize.
 
+mod fixes;
 mod health;
 mod profiles;
 mod wizard;
@@ -251,9 +252,9 @@ pub fn build() -> gtk::Widget {
     let (gs_card, gs_body) =
         ui::section_with_icon(&tr("Gamescope profiles"), "applications-games-symbolic");
     let gs_hint = gtk::Label::new(Some(&tr(
-        "Wrap Metis-spawned Steam launches for a specific app id with gamescope \
-         (steam -applaunch <id> or steam://rungameid/<id>). Never edits Steam Launch Options. \
-         Example flags: -W 1920 -H 1080 -f",
+        "Run a specific Steam app id inside gamescope. Applies to Metis-spawned Steam launches \
+         (steam -applaunch <id> or steam://rungameid/<id>), and to launches from Steam when the \
+         game uses the Metis launch option (see Game fixes). Example flags: -W 1920 -H 1080 -f",
     )));
     gs_hint.set_wrap(true);
     gs_hint.set_xalign(0.0);
@@ -269,6 +270,8 @@ pub fn build() -> gtk::Widget {
     gs_actions.append(&add_profile_btn);
     gs_body.append(&gs_actions);
     content.append(&gs_card);
+
+    content.append(&fixes::build_fixes_card());
 
     let (health_card, health_body) = ui::section(&tr("Health check"));
     let health_list = gtk::Grid::new();
