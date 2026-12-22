@@ -18,19 +18,22 @@
 //! the session owner. If the host dies it is restarted with bounded back-off
 //! ([`RESTART_BACKOFF`]) and then left off — the desktop never notices.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use metis_protocol::shm_ring::RingReader;
 use metis_protocol::{
-    CompToHost, HostToComp, IpcEncodedAudio, IpcEncodedVideo, IpcStreamInfo, RUDP_HOST_IPC_VERSION,
-    codec_to_str, read_host_ipc_frame, write_host_ipc_frame,
+    CompToHost, HostToComp, IpcEncodedAudio, IpcEncodedVideo, IpcEncodedVideoRef, IpcStreamInfo,
+    RUDP_HOST_IPC_VERSION, codec_to_str, read_host_ipc_frame, write_host_ipc_frame,
+    write_host_ipc_frame_with_fd,
 };
 use metis_rudp_host::engine::EngineShared;
 use metis_rudp_host::ipc_sock;
@@ -382,6 +385,9 @@ struct Forwarded {
     audio_streaming: Option<bool>,
     mic_inject_ready: Option<bool>,
     clipboard_serial: Option<u64>,
+    /// Encode rings announced to the host; closed once the encoder (and every
+    /// queued packet referencing the ring) is gone.
+    rings: HashMap<u64, Weak<RingReader>>,
 }
 
 impl Default for Forwarded {
@@ -395,6 +401,7 @@ impl Default for Forwarded {
             audio_streaming: None,
             mic_inject_ready: None,
             clipboard_serial: None,
+            rings: HashMap::new(),
         }
     }
 }
@@ -409,6 +416,16 @@ fn forward_state(
     writer: &mut UnixStream,
     st: &mut Forwarded,
 ) -> Result<(), String> {
+    let closed: Vec<u64> = st
+        .rings
+        .iter()
+        .filter(|(_, ring)| ring.strong_count() == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    for ring_id in closed {
+        st.rings.remove(&ring_id);
+        send(writer, &CompToHost::VideoRingClosed { ring_id })?;
+    }
     let layout_gen = shared.layout.generation();
     if layout_gen != st.layout_gen {
         let (generation, monitors) = shared.layout.snapshot();
@@ -517,20 +534,37 @@ fn forward_packet(
     // announce precedes the first access unit of a (re)sized stream.
     forward_streams(shared, writer, st)?;
     let p = out.packet;
+    let video = IpcEncodedVideo {
+        stream_id: out.stream_id,
+        output_id: out.output_id,
+        width: out.width,
+        height: out.height,
+        seq: p.seq,
+        pts_us: p.pts_us,
+        codec: codec_to_str(p.codec).to_string(),
+        is_keyframe: p.is_keyframe,
+        damage_full: p.damage_full,
+        damage: p.damage,
+        data: p.data,
+    };
+    let Some(ring) = p.ring else {
+        return send(writer, &CompToHost::EncodedVideo(video));
+    };
+    let ring_id = ring.reader.id();
+    if let std::collections::hash_map::Entry::Vacant(slot) = st.rings.entry(ring_id) {
+        let announce = CompToHost::VideoRing {
+            ring_id,
+            size: ring.reader.capacity() as u64,
+        };
+        write_host_ipc_frame_with_fd(writer, &announce, ring.reader.fd())?;
+        slot.insert(Arc::downgrade(&ring.reader));
+    }
     send(
         writer,
-        &CompToHost::EncodedVideo(IpcEncodedVideo {
-            stream_id: out.stream_id,
-            output_id: out.output_id,
-            width: out.width,
-            height: out.height,
-            seq: p.seq,
-            pts_us: p.pts_us,
-            codec: codec_to_str(p.codec).to_string(),
-            is_keyframe: p.is_keyframe,
-            damage_full: p.damage_full,
-            damage: p.damage,
-            data: p.data,
+        &CompToHost::EncodedVideoRef(IpcEncodedVideoRef {
+            video,
+            ring_id,
+            slice: ring.slice,
         }),
     )
 }
@@ -646,6 +680,9 @@ fn apply_host_msg(
         }
         HostToComp::RefreshVideo => {
             let _ = input_tx.send(RudpInputEvent::RefreshVideo);
+        }
+        HostToComp::VideoLost => {
+            let _ = input_tx.send(RudpInputEvent::VideoLost);
         }
         HostToComp::SetStreamQuality { quality } => {
             if authenticated {

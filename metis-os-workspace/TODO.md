@@ -2652,7 +2652,7 @@ overrides or collapse into the preset.
 
 | Mode | Intended use | Direction (encode / capture / network) |
 |------|----------------|----------------------------------------|
-| **Performance** | Gaming, CAD, Blender, movie / high-motion fullscreen | Max quality + min latency: opt-in native/SHM encode, zero-copy when safe, high bitrate, short GOP, full-rate export under heavy damage, latest-wins only, rare IDRs |
+| **Performance** | Gaming, CAD, Blender, movie / high-motion fullscreen | Max quality + min latency: isolated worker + SHM ring (native only via env), zero-copy when safe, high bitrate, short GOP, full-rate export under heavy damage, latest-wins only, rare IDRs |
 | **High** | Sharp everyday desktop, light creative | Isolated worker (Safe), high bitrate / low QP, 60 Hz when host allows |
 | **Medium** | Default day-to-day remote | Balanced bitrate, damage-skip idle, isolated worker (today’s posture) |
 | **Low** | Weak uplink / battery / slow iGPU | Lower bitrate, longer GOP, more aggressive skip, Soft encode only if nothing else works |
@@ -2665,14 +2665,29 @@ overrides or collapse into the preset.
       `StreamQuality`; RUDP_CLIENT, USER_GUIDE, CHANGELOG; Viewer connection-bar
       Quality + smoke `--stream-quality`.
 
-### Performance encode path (opt-in)
+### Performance encode path
 
-Safe default remains `metis-encode-probe` (driver crash ≠ session death).
+Every preset uses `metis-encode-probe` (driver crash ≠ session death);
+in-process encode is only the `METIS_RUDP_NATIVE_ENCODE=1` escape hatch.
 
 - [x] **D. Performance encode mode** (2026-10-23) — Performance /
       `METIS_RUDP_NATIVE_ENCODE` uses in-process `open_encoder`; Medium/High/Low
       stay isolated. Crash-guard still auto-disables Remote after unclean exit
-      while Streaming. Quinn remains in `metis-rudp-host`. SHM ring still open.
+      while Streaming. Quinn remains in `metis-rudp-host`.
+- [x] **D2. SHM ring + Performance isolated by default** (2026-12-22) — the
+      compositor creates a memfd ring per worker (`metis_protocol::shm_ring`,
+      4–32 MiB); the worker writes each packet once, the compositor seals it
+      (`F_SEAL_FUTURE_WRITE` + shrink/grow/seal) and `metis-rudp-host` maps it
+      read-only. Encode IPC v2 and host IPC **v4** (`VideoRing` fd /
+      `EncodedVideoRef` / `VideoRingClosed` / `VideoLost`) relay descriptors
+      only; lapped records drop the AU + force a full frame. Pipelined
+      `begin_frame` / `try_finish` keep multi-output encodes overlapped.
+      Null-encoder bench: ring p95 76 µs @ 100 KB / 182 µs @ 1 MB vs inline
+      149 µs / 1.3 ms (in-process 2 / 23 µs) — within the 1 ms gate, so
+      Performance now encodes in the isolated worker; `METIS_RUDP_NATIVE_ENCODE=1`
+      keeps in-process. HUD gains `ipc` µs + ring overwrites;
+      `METIS_ENCODE_RING=0` disables the ring. Fuzz target `shm_ring`.
+      Live 1080p60 / 4K60 hardware numbers still to record.
 - [x] **E. Zero-copy RGB→NV12** (2026-10-23) — DRM_PRIME source frames +
       `scale_vaapi` / `scale_cuda` in `metis-encode`; mmap+swscale fallback per
       instance. `METIS_ENCODE_ZEROCOPY=0` forces mmap. Worker and Performance

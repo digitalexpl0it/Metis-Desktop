@@ -274,6 +274,41 @@ Hybrid Intel + NVIDIA sessions can feel slower after hours. Two mitigations:
 
 Soak check: `ps -o etime,rss,pcpu,cmd -C metis-compositor,metis-indexd,metis-shell`
 
+### Metis Remote encode IPC — shared-memory ring (2026-12-22)
+
+Capture dmabufs already reach the encode worker by fd (no pixel copy). The
+isolation cost was the **bitstream**: each access unit was copied several
+times and framed as JSON on two sockets, and every frame did a blocking
+worker round-trip.
+
+| Hop | Before (inline) | Now (ring) |
+|-----|-----------------|------------|
+| Worker → compositor | packet → blob → socket → recv buffer → per-packet `Vec` | one `memcpy` into the sealed memfd ring; ~200 B descriptor on the socket |
+| Compositor → `metis-rudp-host` | `Vec` → JSON frame → socket → host buffer | descriptor only (`EncodedVideoRef`; ring fd sent once via `VideoRing`) |
+| Host fan-out | host buffer → `Bytes` | one copy ring → `Bytes` (read-only mapping) |
+| Multi-output | outputs encoded one after another | `begin_frame` on every output, then `try_finish` as each worker replies |
+
+The ring is `F_SEAL_FUTURE_WRITE` + shrink/grow/seal once the worker has
+mapped it, so the compositor and host can only read it. Records never wrap
+(the writer skips to the next lap). A seqlock re-check after the copy detects
+records the writer lapped; the host drops that AU and asks for a full frame
+(`VideoLost`, counted as **ring overwrites** in the encode status line).
+Size: 2 s of bitrate or one raw frame, clamped to 4–32 MiB.
+
+Null-encoder benchmark (no GPU; IPC only, release build):
+`cargo test -p metis-encode --release --test worker_smoke -- --ignored bench_ --nocapture`
+
+| AU size | Worker inline p50 / p95 | Worker ring p50 / p95 | In-process p50 / p95 |
+|---------|-------------------------|-----------------------|----------------------|
+| 100 KB (≈ 1080p60 @ 50–80 Mbps P-frame) | 122 / 149 µs | 34 / 76 µs | 2 / 2 µs |
+| 1 MB (keyframe / 4K) | 1098 / 1303 µs | 144 / 182 µs | 21 / 23 µs |
+
+The ring path is within ~0.16 ms p95 of in-process, well inside the 1 ms gate,
+so **Performance** now uses the isolated worker like every other preset.
+`METIS_RUDP_NATIVE_ENCODE=1` restores in-process encode; `METIS_ENCODE_RING=0`
+forces the inline path for A/B tests. A live HUD reading (`ipc` µs, ring
+overwrites) on a 1080p60 / 4K60 hardware session is still to be recorded.
+
 ---
 
 ## Measurement checklist

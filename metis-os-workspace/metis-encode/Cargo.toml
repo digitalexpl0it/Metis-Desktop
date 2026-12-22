@@ -7,6 +7,7 @@ license.workspace = true
 description = "Metis RUDP video encode (VAAPI + NVENC + software AV1 via FFmpeg)"
 
 [dependencies]
+metis-protocol = { workspace = true }
 libc = "0.2"
 thiserror = { workspace = true }
 tracing = { workspace = true }

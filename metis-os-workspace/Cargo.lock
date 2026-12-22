@@ -3182,6 +3182,7 @@ version = "0.1.34"
 dependencies = [
  "ffmpeg-next",
  "libc",
+ "metis-protocol",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3303,6 +3304,7 @@ dependencies = [
  "reed-solomon-erasure",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

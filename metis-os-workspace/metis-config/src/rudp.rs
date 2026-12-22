@@ -69,9 +69,14 @@ impl RudpStreamQuality {
         }
     }
 
-    /// Wave 2: prefer in-process / SHM encode when true.
+    /// In-process (non-isolated) encode for this preset. `false` for every
+    /// preset: the isolated worker returns packets through a sealed
+    /// shared-memory ring with pipelined submits, within ~0.2 ms p95 of
+    /// in-process (docs/PERF_AUDIT.md), so a driver crash never takes the
+    /// desktop down. `METIS_RUDP_NATIVE_ENCODE=1` is the in-process escape
+    /// hatch. Kept so a future preset can opt in without a contract change.
     pub fn prefer_native_encode(self) -> bool {
-        matches!(self, Self::Performance)
+        false
     }
 
     /// Phase 24 G: hold display-rate capture while damage stays full-ish

@@ -2,6 +2,7 @@
 
 use std::os::fd::BorrowedFd;
 
+use metis_protocol::shm_ring::{RingError, RingRef};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -113,12 +114,51 @@ pub struct EncodeInput<'a> {
     pub damage: &'a [DamageRect],
 }
 
+/// Encoded bitstream of one packet: owned bytes, or a record in the isolated
+/// worker's shared-memory ring (read on demand by whoever sends it).
+#[derive(Debug, Clone)]
+pub enum PacketData {
+    Inline(Vec<u8>),
+    Ring(RingRef),
+}
+
+impl PacketData {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Inline(v) => v.len(),
+            Self::Ring(r) => r.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Owned bytes (copies out of the ring when needed).
+    pub fn into_vec(self) -> Result<Vec<u8>, RingError> {
+        match self {
+            Self::Inline(v) => Ok(v),
+            Self::Ring(r) => {
+                let mut out = Vec::new();
+                r.read_into(&mut out)?;
+                Ok(out)
+            }
+        }
+    }
+}
+
+impl From<Vec<u8>> for PacketData {
+    fn from(v: Vec<u8>) -> Self {
+        Self::Inline(v)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EncodedPacket {
     pub seq: u64,
     pub codec: RudpCodec,
     pub is_keyframe: bool,
-    pub data: Vec<u8>,
+    pub data: PacketData,
     pub pts_us: i64,
     pub damage_full: bool,
     pub damage: Vec<DamageRect>,

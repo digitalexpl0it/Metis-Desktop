@@ -8,9 +8,10 @@
 //! mmap.
 //!
 //! Driver code (libva / CUDA / FFmpeg) can segfault or abort. The compositor
-//! default is [`open_isolated_encoder`] (worker). [`open_encoder`] runs
-//! in-process inside that worker, and under Performance
-//! (`prefer_native_encode`) in the compositor encode thread.
+//! default — every preset, Performance included — is [`open_isolated_encoder`]
+//! (worker; packet data comes back through a sealed shared-memory ring).
+//! [`open_encoder`] runs in-process inside that worker, and in the compositor
+//! encode thread only with `METIS_RUDP_NATIVE_ENCODE=1`.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
@@ -40,9 +41,11 @@ pub use process::{ProcessEncoder, open_isolated_encoder};
 pub use soft_enc::{FfmpegSoftEncoder, soft_av1_encoder_name, soft_h264_encoder_name};
 pub use types::{
     DEFAULT_BITRATE_KBPS, DEFAULT_FPS_HINT, DamageRect, EncodeError, EncodeInput, EncodedPacket,
-    EncoderBackend, EncoderConfig, EncoderInfo, RudpCodec,
+    EncoderBackend, EncoderConfig, EncoderInfo, PacketData, RudpCodec,
 };
 pub use worker::run_worker;
+
+use std::os::fd::BorrowedFd;
 
 use types::EncodeResult;
 
@@ -62,13 +65,34 @@ pub trait HwEncoder: Send {
     fn is_healthy(&self) -> bool {
         true
     }
+    /// Start encoding `frame` without waiting for its packets. The caller
+    /// keeps the frame's buffers alive until [`Self::try_finish`] returns
+    /// `Some`. Default: synchronous [`Self::submit`].
+    fn begin_frame(&mut self, frame: &EncodeInput<'_>) -> EncodeResult<()> {
+        self.submit(frame)
+    }
+    /// Fd that turns readable when the frame started by
+    /// [`Self::begin_frame`] is done (`None`: results are ready immediately).
+    fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
+        None
+    }
+    /// Non-blocking: packets of the frame started by [`Self::begin_frame`]
+    /// once it completed, `None` while it is still encoding.
+    fn try_finish(&mut self) -> EncodeResult<Option<Vec<EncodedPacket>>> {
+        self.drain().map(Some)
+    }
+    /// µs between the worker writing its last reply and now (the IPC hop);
+    /// `None` for in-process encoders or before the first reply.
+    fn ipc_latency_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Open an encoder **in the calling process** for `cfg` using
 /// `drm_render_node` (e.g. `/dev/dri/renderD128`).
 ///
-/// Prefer [`open_isolated_encoder`] from the compositor except Wave 2
-/// Performance (`prefer_native_encode`). Each rung of [`encode_ladder`] is
+/// Prefer [`open_isolated_encoder`] from the compositor; in-process encode is
+/// only the `METIS_RUDP_NATIVE_ENCODE=1` escape hatch. Each rung of [`encode_ladder`] is
 /// probed in a child first so an abort on open doesn't lose the fallback
 /// ladder. `Soft` prefers H.264 (`libx264`) then AV1.
 pub fn open_encoder(

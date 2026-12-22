@@ -229,6 +229,11 @@ impl MetisState {
                         state.stream_export.request_full_frame();
                         state.schedule_redraw();
                     }
+                    RudpInputEvent::VideoLost => {
+                        crate::rudp_host::RING_OVERWRITES.fetch_add(1, Ordering::Relaxed);
+                        state.stream_export.request_full_frame();
+                        state.schedule_redraw();
+                    }
                     RudpInputEvent::SetStreamQuality { quality } => {
                         let Some(q) = metis_config::RudpStreamQuality::parse(&quality) else {
                             tracing::warn!(%quality, "rudp: unknown stream quality");

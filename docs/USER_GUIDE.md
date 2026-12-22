@@ -1292,10 +1292,17 @@ not ship Win/mac clients yet; that doc is the integration contract.
    enabling the host adds no GPU work on its own. Capture uses a LINEAR GBM
    pool. Hardware encode prefers **GPU zero-copy** (DRM_PRIME import + VAAPI /
    CUDA RGB→NV12); if that path fails it falls back to CPU mmap + swscale.
-   Medium / High / Low encode inside a separate `metis-encode-probe worker`
-   (driver crash restarts the encoder, not the desktop). **Performance** may
-   encode in-process for lower latency. Unchanged frames are skipped; sparse
-   vs full damage is tagged for the client.
+   Every quality preset, **Performance** included, encodes inside a separate
+   `metis-encode-probe worker` (driver crash restarts the encoder, not the
+   desktop). Encoded frames come back through a sealed shared-memory ring
+   that `metis-rudp-host` reads directly, so isolation costs only about
+   0.1–0.2 ms per frame. Troubleshooting knobs: `METIS_RUDP_NATIVE_ENCODE=1`
+   encodes inside the compositor (a driver crash then ends the session), and
+   `METIS_ENCODE_RING=0` sends frames over the socket instead of the ring.
+   The encode status line shows `fence` / `encode` / `ipc` timings and
+   `ring overwrites` (frames dropped because the host fell a full ring
+   behind; each one triggers a fresh full frame). Unchanged frames are
+   skipped; sparse vs full damage is tagged for the client.
 
    If a desktop session ever ends unexpectedly while Remote is starting or
    streaming, Metis turns the host off at the next login and Settings shows a

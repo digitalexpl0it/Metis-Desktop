@@ -5,13 +5,21 @@
 //!
 //! Framing: `[u32 LE body_len][u32 LE json_len][json][blob]` where `blob` carries
 //! raw encoded bitstream bytes (never JSON-encoded).
+//!
+//! v2 (shared-memory ring): `Init { ring: true }` carries a `memfd` ring
+//! ([`metis_protocol::shm_ring`]) as its only fd. The worker maps it before
+//! replying `Ready { ring: true }`, the compositor then seals it. Packets that
+//! fit are written into the ring and described by [`PacketMeta::ring`]; the
+//! rest (or everything, when the ring is off) still travel in `blob`.
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use metis_protocol::fd_pass;
+use metis_protocol::shm_ring::RingSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{DamageRect, EncoderConfig, EncoderInfo, RudpCodec};
@@ -29,6 +37,9 @@ pub enum Request {
     Init {
         cfg: EncoderConfig,
         render_node: String,
+        /// The message's single fd is a shared-memory ring for packet data.
+        #[serde(default)]
+        ring: bool,
     },
     Frame(FrameMeta),
     Flush,
@@ -53,9 +64,40 @@ pub struct FrameMeta {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
-    Ready { info: EncoderInfo },
-    Packets { packets: Vec<PacketMeta> },
-    Error { message: String, fatal: bool },
+    Ready {
+        info: EncoderInfo,
+        /// The worker mapped the ring and will use it for packet data.
+        #[serde(default)]
+        ring: bool,
+    },
+    Packets {
+        packets: Vec<PacketMeta>,
+        /// [`monotonic_us`] when the worker wrote this reply (0 = unknown);
+        /// the compositor derives the IPC hop latency from it.
+        #[serde(default)]
+        sent_mono_us: u64,
+    },
+    Error {
+        message: String,
+        fatal: bool,
+    },
+}
+
+/// `CLOCK_MONOTONIC` in µs — system-wide, so comparable across the
+/// compositor and its worker. 0 if the clock is unavailable.
+pub fn monotonic_us() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: valid out-pointer for one timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return 0;
+    }
+    u64::try_from(ts.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000_000)
+        .saturating_add(u64::try_from(ts.tv_nsec).unwrap_or(0) / 1_000)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +109,9 @@ pub struct PacketMeta {
     pub damage_full: bool,
     pub damage: Vec<DamageRect>,
     pub len: u32,
+    /// Packet bytes live in the ring at this slice (not in the blob).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<RingSlice>,
 }
 
 /// One decoded message: JSON header, binary blob, and any received FDs.
@@ -137,77 +182,7 @@ pub fn send_message(sock: RawFd, bytes: &[u8], fds: &[RawFd]) -> io::Result<()> 
     if fds.len() > MAX_FDS {
         return Err(io::Error::other("too many fds"));
     }
-    let mut sent = 0usize;
-    if !fds.is_empty() {
-        sent = sendmsg_with_fds(sock, bytes, fds)?;
-    }
-    while sent < bytes.len() {
-        let rest = &bytes[sent..];
-        // SAFETY: valid buffer slice; MSG_NOSIGNAL avoids SIGPIPE killing us.
-        let n = unsafe {
-            libc::send(
-                sock,
-                rest.as_ptr() as *const libc::c_void,
-                rest.len(),
-                libc::MSG_NOSIGNAL,
-            )
-        };
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "socket closed"));
-        }
-        sent += n as usize;
-    }
-    Ok(())
-}
-
-fn sendmsg_with_fds(sock: RawFd, bytes: &[u8], fds: &[RawFd]) -> io::Result<usize> {
-    let fd_bytes = std::mem::size_of_val(fds);
-    // SAFETY: CMSG_SPACE is a pure size computation.
-    let space = unsafe { libc::CMSG_SPACE(fd_bytes as u32) } as usize;
-    let mut cmsg_buf = vec![0u8; space];
-    let mut iov = libc::iovec {
-        iov_base: bytes.as_ptr() as *mut libc::c_void,
-        iov_len: bytes.len(),
-    };
-    // SAFETY: zeroed msghdr is a valid initial state.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-    msg.msg_controllen = space as _;
-    // SAFETY: msg_control points at `space` bytes, enough for one cmsg of fds.
-    unsafe {
-        let cmsg = libc::CMSG_FIRSTHDR(&msg);
-        if cmsg.is_null() {
-            return Err(io::Error::other("CMSG_FIRSTHDR null"));
-        }
-        (*cmsg).cmsg_level = libc::SOL_SOCKET;
-        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-        (*cmsg).cmsg_len = libc::CMSG_LEN(fd_bytes as u32) as _;
-        std::ptr::copy_nonoverlapping(fds.as_ptr() as *const u8, libc::CMSG_DATA(cmsg), fd_bytes);
-    }
-    loop {
-        // SAFETY: msg fully initialised above.
-        let n = unsafe { libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) };
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "socket closed"));
-        }
-        return Ok(n as usize);
-    }
+    fd_pass::send_with_fds(sock, bytes, fds)
 }
 
 /// Deadline / cancellation for a blocking receive. `None` deadline = wait forever.
@@ -293,69 +268,11 @@ fn recvmsg_collect(
     buf: &mut [u8],
     fds: &mut Vec<OwnedFd>,
 ) -> Result<usize, RecvError> {
-    let fd_bytes = MAX_FDS * std::mem::size_of::<RawFd>();
-    // SAFETY: size computation only.
-    let space = unsafe { libc::CMSG_SPACE(fd_bytes as u32) } as usize;
-    let mut cmsg_buf = vec![0u8; space];
-    let mut iov = libc::iovec {
-        iov_base: buf.as_mut_ptr() as *mut libc::c_void,
-        iov_len: buf.len(),
-    };
-    // SAFETY: zeroed msghdr is a valid initial state.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-    msg.msg_controllen = space as _;
-
-    let n = loop {
-        // SAFETY: msg initialised; MSG_CMSG_CLOEXEC keeps received fds out of exec'd children.
-        let n = unsafe { libc::recvmsg(sock, &mut msg, libc::MSG_CMSG_CLOEXEC) };
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            match err.kind() {
-                io::ErrorKind::Interrupted => continue,
-                io::ErrorKind::WouldBlock => return Err(RecvError::TimedOut),
-                _ => return Err(RecvError::Io(err)),
-            }
-        }
-        break n as usize;
-    };
-
-    // Take ownership of every received fd first so nothing leaks on error paths.
-    // SAFETY: walking the control buffer the kernel just filled.
-    unsafe {
-        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
-        while !cmsg.is_null() {
-            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
-                let data = libc::CMSG_DATA(cmsg);
-                let header = libc::CMSG_LEN(0) as usize;
-                let payload = ((*cmsg).cmsg_len as usize).saturating_sub(header);
-                let count = payload / std::mem::size_of::<RawFd>();
-                for i in 0..count {
-                    let mut raw: RawFd = -1;
-                    std::ptr::copy_nonoverlapping(
-                        data.add(i * std::mem::size_of::<RawFd>()),
-                        &mut raw as *mut RawFd as *mut u8,
-                        std::mem::size_of::<RawFd>(),
-                    );
-                    if raw >= 0 {
-                        fds.push(OwnedFd::from_raw_fd(raw));
-                    }
-                }
-            }
-            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
-        }
-    }
-    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-        return Err(RecvError::Protocol(
-            "ancillary data truncated (too many fds)".into(),
-        ));
-    }
-    if fds.len() > MAX_FDS {
-        return Err(RecvError::Protocol("too many fds".into()));
-    }
-    Ok(n)
+    fd_pass::recv_with_fds(sock, buf, fds, MAX_FDS).map_err(|err| match err.kind() {
+        io::ErrorKind::WouldBlock => RecvError::TimedOut,
+        io::ErrorKind::InvalidData => RecvError::Protocol(err.to_string()),
+        _ => RecvError::Io(err),
+    })
 }
 
 /// Receive one full message.

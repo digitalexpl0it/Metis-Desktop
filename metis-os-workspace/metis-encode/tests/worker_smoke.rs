@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use metis_encode::{
-    EncodeError, EncodeInput, EncoderBackend, EncoderConfig, HwEncoder, ProcessEncoder, RudpCodec,
+    EncodeError, EncodeInput, EncoderBackend, EncoderConfig, HwEncoder, PacketData, ProcessEncoder,
+    RudpCodec,
 };
 
 const XRGB8888: u32 = 0x3432_5258;
@@ -312,4 +313,179 @@ fn worker_crash_is_contained() {
     assert!(!enc.is_healthy());
     // Further submits fail fast instead of blocking.
     assert!(submit(&mut enc, &fd, 3, w, h, stride).is_err());
+}
+
+/// Run `f` with env vars set for the spawned worker, then restore them.
+/// Caller holds [`serial`].
+fn with_env<R>(vars: &[(&str, &str)], f: impl FnOnce() -> R + std::panic::UnwindSafe) -> R {
+    for (k, v) in vars {
+        // SAFETY: tests in this binary are serialised by `serial()`.
+        unsafe { std::env::set_var(k, v) };
+    }
+    let result = std::panic::catch_unwind(f);
+    for (k, _) in vars {
+        // SAFETY: see above.
+        unsafe { std::env::remove_var(k) };
+    }
+    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
+/// Null-encoder worker (`METIS_ENCODE_WORKER_NULL_BYTES`): no GPU needed.
+fn null_worker(payload: usize, ring: bool) -> ProcessEncoder {
+    let bytes = payload.to_string();
+    let ring = if ring { "1" } else { "0" };
+    with_env(
+        &[
+            ("METIS_ENCODE_WORKER_NULL_BYTES", bytes.as_str()),
+            ("METIS_ENCODE_RING", ring),
+        ],
+        || ProcessEncoder::spawn(&cfg(64, 64, EncoderBackend::Auto), "/dev/null", None),
+    )
+    .expect("null worker init")
+}
+
+fn encode_null(enc: &mut ProcessEncoder, seq: u64) -> Vec<metis_encode::EncodedPacket> {
+    let fd = memfd_frame(4, 4, 16, 0);
+    submit(enc, &fd, seq, 4, 4, 16).expect("submit");
+    enc.drain().expect("drain")
+}
+
+#[test]
+fn ring_carries_packets_intact() {
+    let _g = serial();
+    use_built_probe();
+    let mut enc = null_worker(100_000, true);
+    for seq in 0..20u64 {
+        let packets = encode_null(&mut enc, seq);
+        assert_eq!(packets.len(), 1);
+        let p = packets.into_iter().next().expect("packet");
+        assert!(
+            matches!(p.data, PacketData::Ring(_)),
+            "expected ring packet"
+        );
+        assert_eq!(p.data.into_vec().expect("read"), vec![seq as u8; 100_000]);
+    }
+}
+
+#[test]
+fn ring_off_and_oversized_packets_stay_inline() {
+    let _g = serial();
+    use_built_probe();
+    let mut enc = null_worker(1_000, false);
+    let p = encode_null(&mut enc, 3).remove(0);
+    assert!(matches!(&p.data, PacketData::Inline(v) if *v == vec![3u8; 1_000]));
+
+    // Larger than half the (4 MiB minimum) ring → inline fallback.
+    let mut enc = null_worker(3 * 1024 * 1024, true);
+    let p = encode_null(&mut enc, 9).remove(0);
+    assert!(matches!(&p.data, PacketData::Inline(v) if v.len() == 3 * 1024 * 1024));
+}
+
+#[test]
+fn begin_frame_completes_without_blocking() {
+    let _g = serial();
+    use_built_probe();
+    let mut enc = null_worker(10_000, true);
+    let fd = memfd_frame(4, 4, 16, 0);
+    let fds = [fd.as_fd()];
+    let input = EncodeInput {
+        seq: 5,
+        width: 4,
+        height: 4,
+        stride: 16,
+        fourcc: XRGB8888,
+        modifier: 0,
+        fds: &fds,
+        offsets: &[0],
+        strides: &[16],
+        damage_full: true,
+        damage: &[],
+    };
+    enc.begin_frame(&input).expect("begin");
+    assert!(enc.completion_fd().is_some());
+    // A second frame while one is in flight is refused, not queued.
+    assert!(matches!(
+        enc.begin_frame(&input),
+        Err(EncodeError::InvalidInput(_))
+    ));
+    let started = Instant::now();
+    let packets = loop {
+        if let Some(p) = enc.try_finish().expect("finish") {
+            break p;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "never completed"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(packets.len(), 1);
+    assert!(packets[0].is_keyframe);
+    assert!(enc.completion_fd().is_none());
+    assert!(enc.is_healthy());
+}
+
+#[test]
+fn null_worker_crash_is_contained() {
+    let _g = serial();
+    use_built_probe();
+    let mut enc = with_env(&[("METIS_ENCODE_WORKER_ABORT_AFTER", "1")], || {
+        null_worker(1_000, true)
+    });
+    encode_null(&mut enc, 0);
+    let fd = memfd_frame(4, 4, 16, 0);
+    let err = submit(&mut enc, &fd, 1, 4, 4, 16).expect_err("worker aborted");
+    assert!(matches!(err, EncodeError::Worker(_)), "got {err:?}");
+    assert!(!enc.is_healthy());
+}
+
+fn percentile(sorted: &[Duration], p: f64) -> Duration {
+    let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+/// Per-frame cost of getting `payload` bytes back from an encoder and into an
+/// owned buffer (what the network process needs): isolated worker with the
+/// inline socket blob, isolated worker with the ring, and in-process.
+///
+/// `cargo test -p metis-encode --release --test worker_smoke -- --ignored bench_ --nocapture`
+#[test]
+#[ignore = "benchmark; run with --ignored --nocapture"]
+fn bench_ipc_paths() {
+    const FRAMES: usize = 600;
+    let _g = serial();
+    use_built_probe();
+    let fd = memfd_frame(4, 4, 16, 0);
+    for payload in [100_000usize, 1_000_000] {
+        let mut report = Vec::new();
+        for (label, ring) in [
+            ("worker inline", Some(false)),
+            ("worker ring", Some(true)),
+            ("in-process", None),
+        ] {
+            let mut native = metis_encode::NullEncoder::with_payload(64, 64, payload);
+            let mut worker = ring.map(|r| null_worker(payload, r));
+            let mut times = Vec::with_capacity(FRAMES);
+            for seq in 0..FRAMES as u64 {
+                let t0 = Instant::now();
+                let enc: &mut dyn HwEncoder = match worker.as_mut() {
+                    Some(w) => w,
+                    None => &mut native,
+                };
+                submit(enc, &fd, seq, 4, 4, 16).expect("submit");
+                for p in enc.drain().expect("drain") {
+                    let bytes = p.data.into_vec().expect("bytes");
+                    assert_eq!(bytes.len(), payload);
+                }
+                times.push(t0.elapsed());
+            }
+            times.sort();
+            report.push(format!(
+                "{label:>14}: p50 {:>6.0}µs  p95 {:>6.0}µs",
+                percentile(&times, 0.50).as_secs_f64() * 1e6,
+                percentile(&times, 0.95).as_secs_f64() * 1e6,
+            ));
+        }
+        eprintln!("payload {payload} bytes:\n  {}", report.join("\n  "));
+    }
 }

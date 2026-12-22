@@ -1,6 +1,7 @@
 //! Shared JSON IPC contracts and runtime helpers between compositor and shell.
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+pub mod fd_pass;
 mod rate_limit;
 mod rudp_audio;
 mod rudp_ctrl;
@@ -8,6 +9,7 @@ mod rudp_host_ipc;
 mod rudp_mic;
 mod rudp_video;
 pub mod search;
+pub mod shm_ring;
 
 pub use metis_grid::{GridLayout, GridMetrics, LayoutKind, MonitorRect, PixelRect};
 pub use rate_limit::{
@@ -27,10 +29,11 @@ pub use rudp_ctrl::{
     truncate_clipboard_text, try_decode_rudp_frame,
 };
 pub use rudp_host_ipc::{
-    CompToHost, HostToComp, IpcEncodedAudio, IpcEncodedVideo, IpcMicUplink, IpcStreamInfo,
-    RUDP_HOST_IPC_MAX_HEADER, RUDP_HOST_IPC_MAX_PAYLOAD, RUDP_HOST_IPC_SOCK, RUDP_HOST_IPC_VERSION,
-    RudpHostInput, RudpHostIpcMessage, encode_host_ipc_frame, read_host_ipc_frame,
-    rudp_host_ipc_dir, rudp_host_ipc_path, write_host_ipc_frame,
+    CompToHost, HostToComp, IpcEncodedAudio, IpcEncodedVideo, IpcEncodedVideoRef, IpcMicUplink,
+    IpcStreamInfo, RUDP_HOST_IPC_MAX_HEADER, RUDP_HOST_IPC_MAX_PAYLOAD, RUDP_HOST_IPC_SOCK,
+    RUDP_HOST_IPC_VERSION, RudpHostInput, RudpHostIpcMessage, encode_host_ipc_frame,
+    read_host_ipc_frame, rudp_host_ipc_dir, rudp_host_ipc_path, write_host_ipc_frame,
+    write_host_ipc_frame_with_fd,
 };
 pub use rudp_mic::{
     MicDatagram, RUDP_MIC_CHANNELS, RUDP_MIC_DATAGRAM_VERSION, RUDP_MIC_FRAME_MS,

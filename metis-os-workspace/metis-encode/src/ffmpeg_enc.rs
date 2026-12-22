@@ -10,8 +10,8 @@
 //! frames context is derived only from the encoder destination pool (that path
 //! segfaults). Zero-copy uses an owned source DRM_PRIME frames context.
 //!
-//! Used inside the isolated `metis-encode-probe worker` by default, and
-//! in-process under Performance (`prefer_native_encode`).
+//! Used inside the isolated `metis-encode-probe worker`, and in-process only
+//! with `METIS_RUDP_NATIVE_ENCODE=1`.
 
 use std::ffi::CString;
 use std::ptr;

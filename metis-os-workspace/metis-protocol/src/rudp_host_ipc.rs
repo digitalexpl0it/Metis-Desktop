@@ -12,21 +12,30 @@
 //!   The JSON header carries the message; `payload` is a raw binary tail used
 //!   only by [`CompToHost::EncodedVideo`] / [`CompToHost::EncodedAudio`] so
 //!   encoded access units are never base64-inflated.
+//! - v4: access units the isolated encode worker wrote into a shared-memory
+//!   ring ([`crate::shm_ring`]) travel as [`CompToHost::EncodedVideoRef`]
+//!   descriptors. The sealed ring `memfd` is announced once per encoder with
+//!   [`CompToHost::VideoRing`], whose frame carries it as the only
+//!   `SCM_RIGHTS` fd (see [`CompToHost::carries_fd`]); the host maps it
+//!   read-only. Oversized access units still use inline `EncodedVideo`.
 //!
 //! The client-facing QUIC wire protocol is **unchanged** by this split.
 
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::shm_ring::RingSlice;
 use crate::{RudpControlMsg, RudpDamageRect, RudpMonitorInfo};
 
 /// Socket filename under `$XDG_RUNTIME_DIR/metis/`.
 pub const RUDP_HOST_IPC_SOCK: &str = "rudp-host.sock";
 /// Bumped on any incompatible change to the messages below.
-pub const RUDP_HOST_IPC_VERSION: u32 = 3;
+pub const RUDP_HOST_IPC_VERSION: u32 = 4;
 /// Upper bound for one JSON header (control-sized; hostile-peer guard).
 pub const RUDP_HOST_IPC_MAX_HEADER: usize = 1024 * 1024;
 /// Upper bound for one binary payload (one encoded access unit).
@@ -76,6 +85,15 @@ pub struct IpcEncodedVideo {
     pub damage: Vec<RudpDamageRect>,
     #[serde(skip)]
     pub data: Vec<u8>,
+}
+
+/// An encoded access unit stored in a shared-memory ring (no payload).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IpcEncodedVideoRef {
+    /// Metadata (its `data` is always empty here).
+    pub video: IpcEncodedVideo,
+    pub ring_id: u64,
+    pub slice: RingSlice,
 }
 
 /// One pre-built audio datagram (`MRUA` header + Opus) for fan-out.
@@ -139,6 +157,18 @@ pub enum CompToHost {
         streams: Vec<IpcStreamInfo>,
     },
     EncodedVideo(IpcEncodedVideo),
+    /// Shared-memory ring of one encoder. The frame's single `SCM_RIGHTS` fd
+    /// is the sealed `memfd`; sent before the first ref into it.
+    VideoRing {
+        ring_id: u64,
+        size: u64,
+    },
+    /// The ring's encoder closed — unmap it.
+    VideoRingClosed {
+        ring_id: u64,
+    },
+    /// Access unit stored in an announced ring.
+    EncodedVideoRef(IpcEncodedVideoRef),
     EncodedAudio(IpcEncodedAudio),
     /// System-audio capture state (gates `AudioReady`).
     AudioState {
@@ -241,6 +271,10 @@ pub enum HostToComp {
     },
     /// A client joined / the encoder restarted — repaint + full frame.
     RefreshVideo,
+    /// A queued access unit was lost (its ring record was overwritten before
+    /// fan-out): counted as a ring overwrite, then handled like
+    /// [`Self::RefreshVideo`] (v4).
+    VideoLost,
     /// Client requested a stream-quality preset (protocol ≥ 4).
     SetStreamQuality {
         quality: String,
@@ -269,6 +303,13 @@ pub trait RudpHostIpcMessage: Serialize + DeserializeOwned {
     }
     /// Attach the received tail to a freshly decoded message.
     fn set_payload(&mut self, _payload: Vec<u8>) {}
+}
+
+impl CompToHost {
+    /// True for messages whose frame carries exactly one `SCM_RIGHTS` fd.
+    pub fn carries_fd(&self) -> bool {
+        matches!(self, Self::VideoRing { .. })
+    }
 }
 
 impl RudpHostIpcMessage for CompToHost {
@@ -337,6 +378,19 @@ pub fn write_host_ipc_frame<W: Write, T: RudpHostIpcMessage>(
     w.write_all(&buf)
         .map_err(|e| format!("rudp host ipc: write: {e}"))?;
     w.flush().map_err(|e| format!("rudp host ipc: flush: {e}"))
+}
+
+/// Write one frame with `fd` attached (`SCM_RIGHTS`) — for messages where
+/// [`CompToHost::carries_fd`] is true.
+pub fn write_host_ipc_frame_with_fd<T: RudpHostIpcMessage>(
+    sock: &UnixStream,
+    msg: &T,
+    fd: BorrowedFd<'_>,
+) -> Result<(), String> {
+    let mut buf = Vec::new();
+    encode_host_ipc_frame(msg, &mut buf)?;
+    crate::fd_pass::send_with_fds(sock.as_raw_fd(), &buf, &[fd.as_raw_fd()])
+        .map_err(|e| format!("rudp host ipc: write with fd: {e}"))
 }
 
 /// Blocking read of one frame. `Ok(None)` on clean EOF at a frame boundary.
@@ -492,5 +546,49 @@ mod tests {
             got,
             HostToComp::SubscribeUnion { gained: true, .. }
         ));
+    }
+
+    #[test]
+    fn video_ring_frame_carries_fd_and_ref_roundtrips() {
+        use crate::fd_pass::FdReader;
+        let (a, b) = UnixStream::pair().expect("pair");
+        let (x, _y) = UnixStream::pair().expect("pair");
+        let announce = CompToHost::VideoRing {
+            ring_id: 3,
+            size: 4096,
+        };
+        assert!(announce.carries_fd());
+        write_host_ipc_frame_with_fd(&a, &announce, std::os::fd::AsFd::as_fd(&x))
+            .expect("send ring");
+        let video_ref = CompToHost::EncodedVideoRef(IpcEncodedVideoRef {
+            video: IpcEncodedVideo {
+                stream_id: 1,
+                seq: 5,
+                codec: "h264".into(),
+                ..Default::default()
+            },
+            ring_id: 3,
+            slice: RingSlice { pos: 128, len: 42 },
+        });
+        assert!(!video_ref.carries_fd());
+        let mut w = a.try_clone().expect("clone");
+        write_host_ipc_frame(&mut w, &video_ref).expect("send ref");
+
+        let mut r = FdReader::new(b, 2);
+        let got = read_host_ipc_frame::<_, CompToHost>(&mut r)
+            .expect("decode")
+            .expect("frame");
+        assert!(matches!(got, CompToHost::VideoRing { ring_id: 3, .. }));
+        assert!(r.take_fd().is_some());
+        let got = read_host_ipc_frame::<_, CompToHost>(&mut r)
+            .expect("decode")
+            .expect("frame");
+        let CompToHost::EncodedVideoRef(v) = got else {
+            panic!("expected ref");
+        };
+        assert_eq!(v.ring_id, 3);
+        assert_eq!(v.slice, RingSlice { pos: 128, len: 42 });
+        assert_eq!(v.video.seq, 5);
+        assert_eq!(r.pending_fds(), 0);
     }
 }

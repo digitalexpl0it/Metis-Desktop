@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use metis_protocol::shm_ring::{RingError, RingRef};
 use metis_protocol::{
     MediaDatagramParams, RUDP_AUDIO_CHANNELS, RUDP_AUDIO_SAMPLE_RATE, RUDP_DEFAULT_DATAGRAM_BUDGET,
     RUDP_MAX_SUBSCRIBED_OUTPUTS, RUDP_MIC_CHANNELS, RUDP_MIC_SAMPLE_RATE, RUDP_PROTOCOL_MIN,
@@ -69,6 +70,29 @@ pub struct MediaPacket {
     pub damage_full: bool,
     pub damage: Vec<RudpDamageRect>,
     pub data: Vec<u8>,
+    /// Bytes still live in the encode worker's shared-memory ring (`data` is
+    /// empty until [`Self::resolve_ring`]). The IPC forwarder sends only the
+    /// descriptor; in-process fan-out copies them out first.
+    pub ring: Option<RingRef>,
+}
+
+impl MediaPacket {
+    /// Encoded size in bytes (ring or inline).
+    pub fn len(&self) -> usize {
+        self.ring.as_ref().map_or(self.data.len(), RingRef::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Copy ring-backed bytes into [`Self::data`] (no-op for inline packets).
+    pub fn resolve_ring(&mut self) -> Result<(), RingError> {
+        if let Some(r) = self.ring.take() {
+            r.read_into(&mut self.data)?;
+        }
+        Ok(())
+    }
 }
 
 /// One encoded access unit tagged with the output stream it belongs to.
@@ -325,6 +349,9 @@ pub trait HostLink: Send + Sync {
     fn set_stream_quality(&self, _quality: String) {}
     /// Viewer mic Opus packet (already demuxed from `MRUM`).
     fn mic_uplink(&self, _seq: u32, _pts_us: i64, _opus: Vec<u8>) {}
+    /// A queued access unit was lost (e.g. its ring record was overwritten):
+    /// ask for a forced full frame so the stream heals.
+    fn video_lost(&self) {}
     /// Listener state after bind / identity load.
     fn status(
         &self,
@@ -1569,7 +1596,12 @@ async fn video_pump_loop(
 
         // Drain the outbox — keyframe writes may take hundreds of ms, so the
         // frame thread must be able to queue deltas without overwriting.
-        while let Some(out) = video.packet_outbox.pop() {
+        while let Some(mut out) = video.packet_outbox.pop() {
+            if let Err(err) = out.packet.resolve_ring() {
+                tracing::debug!(%err, seq = out.packet.seq, "rudp host: ring packet lost");
+                video.link.video_lost();
+                continue;
+            }
             let pkt = &out.packet;
             let codec = pkt.codec;
             // Only sessions subscribed to this output (and told about its stream).
@@ -1959,6 +1991,7 @@ mod tests {
                 codec: CODEC_H264,
                 is_keyframe: key,
                 data: vec![seq as u8],
+                ring: None,
                 pts_us: seq as i64,
                 damage_full: key,
                 damage: Vec::new(),

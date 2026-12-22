@@ -7,22 +7,39 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 use crate::ipc::{self, FrameMeta, Message, PacketMeta, RecvError, RecvLimits, Reply, Request};
+use metis_protocol::shm_ring::{RingError, RingWriter};
+
 use crate::types::{EncodeInput, EncodedPacket};
-use crate::{HwEncoder, open_encoder};
+use crate::{HwEncoder, NullEncoder, open_encoder};
 
 fn send_reply(sock: &UnixStream, reply: &Reply, blob: &[u8]) -> std::io::Result<()> {
     let bytes = ipc::encode_message(reply, blob)?;
     ipc::send_message(sock.as_raw_fd(), &bytes, &[])
 }
 
-fn send_packets(sock: &UnixStream, packets: Vec<EncodedPacket>) -> std::io::Result<()> {
-    let total: usize = packets.iter().map(|p| p.data.len()).sum();
-    let mut blob = Vec::with_capacity(total);
+/// Send packets: ring records where they fit, the rest inline in the blob.
+fn send_packets(
+    sock: &UnixStream,
+    packets: Vec<EncodedPacket>,
+    mut ring: Option<&mut RingWriter>,
+) -> std::io::Result<()> {
+    let mut blob = Vec::new();
     let mut metas = Vec::with_capacity(packets.len());
     for p in packets {
+        let data = p.data.into_vec().map_err(std::io::Error::other)?;
         let len =
-            u32::try_from(p.data.len()).map_err(|_| std::io::Error::other("packet too large"))?;
-        blob.extend_from_slice(&p.data);
+            u32::try_from(data.len()).map_err(|_| std::io::Error::other("packet too large"))?;
+        let slice = match ring.as_deref_mut() {
+            Some(writer) => match writer.write(&data) {
+                Ok(slice) => Some(slice),
+                Err(RingError::TooLarge) => None,
+                Err(err) => return Err(std::io::Error::other(err)),
+            },
+            None => None,
+        };
+        if slice.is_none() {
+            blob.extend_from_slice(&data);
+        }
         metas.push(PacketMeta {
             seq: p.seq,
             codec: p.codec,
@@ -31,9 +48,40 @@ fn send_packets(sock: &UnixStream, packets: Vec<EncodedPacket>) -> std::io::Resu
             damage_full: p.damage_full,
             damage: p.damage,
             len,
+            ring: slice,
         });
     }
-    send_reply(sock, &Reply::Packets { packets: metas }, &blob)
+    let reply = Reply::Packets {
+        packets: metas,
+        sent_mono_us: ipc::monotonic_us(),
+    };
+    send_reply(sock, &reply, &blob)
+}
+
+/// Map the ring the compositor sent with `Init` (`None` → inline packets).
+fn map_ring(fds: &[OwnedFd]) -> Option<RingWriter> {
+    let [fd] = fds else {
+        tracing::warn!(
+            fds = fds.len(),
+            "metis-encode worker: ring requested without exactly one fd — inline packets"
+        );
+        return None;
+    };
+    match RingWriter::from_fd(fd.as_fd()) {
+        Ok(writer) => Some(writer),
+        Err(err) => {
+            tracing::warn!(%err, "metis-encode worker: ring map failed — inline packets");
+            None
+        }
+    }
+}
+
+/// Test / benchmark hook: `METIS_ENCODE_WORKER_NULL_BYTES=<n>` replaces the
+/// real encoder with a [`NullEncoder`] emitting `n`-byte packets.
+fn null_payload_override() -> Option<usize> {
+    std::env::var("METIS_ENCODE_WORKER_NULL_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
 }
 
 fn encode_one(
@@ -89,6 +137,7 @@ pub fn run_worker(fd: RawFd) -> i32 {
     let mut frames_seen: u64 = 0;
 
     let mut encoder: Option<Box<dyn HwEncoder>> = None;
+    let mut ring: Option<RingWriter> = None;
     loop {
         let msg: Message<Request> = match ipc::recv_message(&sock, &forever) {
             Ok(m) => m,
@@ -99,7 +148,11 @@ pub fn run_worker(fd: RawFd) -> i32 {
             }
         };
         match msg.header {
-            Request::Init { cfg, render_node } => {
+            Request::Init {
+                cfg,
+                render_node,
+                ring: want_ring,
+            } => {
                 if encoder.is_some() {
                     let _ = send_reply(
                         &sock,
@@ -111,11 +164,24 @@ pub fn run_worker(fd: RawFd) -> i32 {
                     );
                     return 1;
                 }
-                match open_encoder(&cfg, &render_node) {
+                let opened = match null_payload_override() {
+                    Some(bytes) => Ok(Box::new(NullEncoder::with_payload(
+                        cfg.width, cfg.height, bytes,
+                    )) as Box<dyn HwEncoder>),
+                    None => open_encoder(&cfg, &render_node),
+                };
+                match opened {
                     Ok(enc) => {
                         let info = enc.info().clone();
                         encoder = Some(enc);
-                        if send_reply(&sock, &Reply::Ready { info }, &[]).is_err() {
+                        // Map before `Ready`: the compositor seals the ring
+                        // (no new writable maps) once it sees the reply.
+                        ring = if want_ring { map_ring(&msg.fds) } else { None };
+                        let reply = Reply::Ready {
+                            info,
+                            ring: ring.is_some(),
+                        };
+                        if send_reply(&sock, &reply, &[]).is_err() {
                             return 1;
                         }
                     }
@@ -150,7 +216,7 @@ pub fn run_worker(fd: RawFd) -> i32 {
                 };
                 // `msg.fds` drop at end of this arm closes the worker's dmabuf dups.
                 let sent = match encode_one(enc.as_mut(), &meta, &msg.fds) {
-                    Ok(packets) => send_packets(&sock, packets),
+                    Ok(packets) => send_packets(&sock, packets, ring.as_mut()),
                     Err(message) => send_reply(
                         &sock,
                         &Reply::Error {
@@ -169,7 +235,7 @@ pub fn run_worker(fd: RawFd) -> i32 {
                     .as_mut()
                     .map(|e| e.flush().unwrap_or_default())
                     .unwrap_or_default();
-                if send_packets(&sock, packets).is_err() {
+                if send_packets(&sock, packets, ring.as_mut()).is_err() {
                     return 1;
                 }
             }

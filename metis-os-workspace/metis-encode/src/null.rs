@@ -1,4 +1,5 @@
-//! Test / CI encoder that accepts frames and emits empty keyframe markers.
+//! Test / CI encoder that accepts frames and emits keyframe markers (empty,
+//! or a fixed-size payload for IPC / ring benchmarks).
 
 use crate::HwEncoder;
 use crate::types::{
@@ -9,6 +10,7 @@ pub struct NullEncoder {
     info: EncoderInfo,
     pending: Vec<EncodedPacket>,
     force_keyframe: bool,
+    payload_len: usize,
 }
 
 impl NullEncoder {
@@ -23,6 +25,16 @@ impl NullEncoder {
             },
             pending: Vec::new(),
             force_keyframe: true,
+            payload_len: 0,
+        }
+    }
+
+    /// Emit `payload_len` bytes per packet, each byte `seq as u8`, so a
+    /// receiver can verify it got the right packet intact.
+    pub fn with_payload(width: u32, height: u32, payload_len: usize) -> Self {
+        Self {
+            payload_len,
+            ..Self::new(width, height)
         }
     }
 }
@@ -44,7 +56,7 @@ impl HwEncoder for NullEncoder {
             seq: frame.seq,
             codec: self.info.codec,
             is_keyframe,
-            data: Vec::new(),
+            data: vec![frame.seq as u8; self.payload_len].into(),
             pts_us: frame.seq as i64 * 16_666,
             damage_full: frame.damage_full,
             damage: frame.damage.to_vec(),

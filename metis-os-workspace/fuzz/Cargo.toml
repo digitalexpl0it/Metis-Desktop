@@ -6,6 +6,7 @@
 #   cargo +nightly fuzz run rudp_ctrl
 #   cargo +nightly fuzz run widget_pack
 #   cargo +nightly fuzz run icon_bytes
+#   cargo +nightly fuzz run shm_ring
 #
 # Do not gate PR CI on long fuzz runs.
 
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "icon_bytes"
 path = "fuzz_targets/icon_bytes.rs"
+doc = false
+test = false
+bench = false
+
+[[bin]]
+name = "shm_ring"
+path = "fuzz_targets/shm_ring.rs"
 doc = false
 test = false
 bench = false

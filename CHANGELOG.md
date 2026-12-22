@@ -25,6 +25,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Changed
 
+- **Metis Remote: Performance mode is now crash-isolated.** All stream quality
+  presets now encode in the separate `metis-encode-probe` worker, so a GPU
+  driver crash restarts the encoder and leaves your desktop running. Encoded
+  frames come back through a sealed shared-memory ring that
+  `metis-rudp-host` reads directly, instead of being copied over sockets
+  several times. Each output also encodes without waiting for the others. In
+  a benchmark the ring is 2–7× faster than the old socket path and about
+  0.1–0.2 ms behind in-process encode. Set `METIS_RUDP_NATIVE_ENCODE=1` to
+  keep in-process encode, or `METIS_ENCODE_RING=0` to turn the ring off. The
+  latency HUD now also shows the IPC hop and ring overwrites. The internal
+  compositor↔host IPC is now v4, so the compositor and `metis-rudp-host` must
+  be updated together; the Metis Remote client protocol has not changed.
 - **Window titles and lock screen text are now properly shaped.** Arabic letters
   join, ligatures and combining marks render correctly, and mixed
   right-to-left / left-to-right titles lay out in the right order. Characters

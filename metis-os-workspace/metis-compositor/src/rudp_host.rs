@@ -34,7 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -45,8 +45,9 @@ use std::time::{Duration, Instant};
 
 use metis_config::{RudpEncoderBackend, RudpVideoCodec};
 use metis_encode::{
-    DEFAULT_BITRATE_KBPS, DEFAULT_FPS_HINT, EncodeError, EncodeInput, EncoderBackend,
-    EncoderConfig, HwEncoder, NullEncoder, RudpCodec, open_encoder, open_isolated_encoder,
+    DEFAULT_BITRATE_KBPS, DEFAULT_FPS_HINT, EncodeError, EncodeInput, EncodedPacket,
+    EncoderBackend, EncoderConfig, HwEncoder, NullEncoder, PacketData, RudpCodec, open_encoder,
+    open_isolated_encoder,
 };
 use metis_protocol::{CODEC_AV1, CODEC_H264, CODEC_HEVC, RudpDamageRect, RudpHostInput};
 use metis_rudp_host::engine::{self, EngineShared, HostLink, MediaPacket, OutboundPacket};
@@ -125,6 +126,9 @@ pub enum RudpInputEvent {
     /// Not input: the frame pipeline needs a full frame now (client joined /
     /// encoder restarted) even if the desktop is idle — repaint + force export.
     RefreshVideo,
+    /// A queued access unit was lost before fan-out (its shared-memory ring
+    /// record was overwritten): counted, then handled like `RefreshVideo`.
+    VideoLost,
     /// Viewer (or host IPC) requested a stream-quality preset.
     SetStreamQuality {
         quality: String,
@@ -339,6 +343,10 @@ impl HostLink for CalloopLink {
             .send(RudpInputEvent::SetStreamQuality { quality });
     }
 
+    fn video_lost(&self) {
+        let _ = self.input_tx.send(RudpInputEvent::VideoLost);
+    }
+
     fn mic_uplink(&self, seq: u32, pts_us: i64, opus: Vec<u8>) {
         let _ = self
             .input_tx
@@ -482,6 +490,7 @@ impl RudpHostSystem {
             session_locked: Arc::clone(&bridge.session_locked),
             last_fence_us: Arc::clone(&last_fence_us),
             last_encode_us: Arc::clone(&last_encode_us),
+            last_ipc_us: AtomicU64::new(0),
         };
         let frame_join = match std::thread::Builder::new()
             .name("metis-rudp-frames".into())
@@ -788,13 +797,15 @@ fn open_encoder_with_backend(
         bitrate_kbps: prefs.bitrate_kbps.max(500),
         gop_secs: prefs.gop_secs.max(1),
     };
-    // Performance: in-process encode (Wave 2). Crash while Streaming is caught by
-    // rudp_guard on next login. Medium/High/Low stay isolated.
+    // Every preset encodes in the isolated worker (shared-memory ring +
+    // pipelined submits). In-process is an explicit escape hatch: a driver
+    // crash then takes the compositor down (rudp_guard disables the host on
+    // the next login).
     if prefer_native || std::env::var_os("METIS_RUDP_NATIVE_ENCODE").is_some() {
         tracing::info!(
             backend = ?backend,
             codec = %codec.as_str(),
-            "rudp encode: opening in-process encoder (Performance / METIS_RUDP_NATIVE_ENCODE)"
+            "rudp encode: opening in-process encoder (METIS_RUDP_NATIVE_ENCODE)"
         );
         return open_encoder(&cfg, render_node);
     }
@@ -826,7 +837,13 @@ struct FramePipelineCtx {
     last_fence_us: Arc<AtomicU64>,
     /// Last encode submit+drain (µs).
     last_encode_us: Arc<AtomicU64>,
+    /// Last worker reply → AU handed to the host (µs); 0 for in-process encode.
+    last_ipc_us: AtomicU64,
 }
+
+/// Access units the host dropped because their ring record was overwritten
+/// before fan-out (latency HUD / debug log).
+pub static RING_OVERWRITES: AtomicU64 = AtomicU64::new(0);
 
 impl FramePipelineCtx {
     fn set_status(&self, status: impl Into<String>) {
@@ -1043,6 +1060,7 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
 
         match ctx.wake.recv_timeout(Duration::from_millis(16)) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {
+                let mut in_flight: Vec<InFlight> = Vec::new();
                 for frame in ctx.hub.take_latest_all() {
                     if ctx.stop.load(Ordering::Relaxed) {
                         break;
@@ -1101,23 +1119,42 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
                     let Some(pipe) = pipes.get_mut(&frame.output_name) else {
                         continue;
                     };
-                    let enc_t0 = Instant::now();
-                    if process_frame(&ctx, pipe, &mut warn_limiter, &render_node, &frame, multi) {
-                        ctx.last_encode_us
-                            .store(enc_t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-                        if let Some(epoch) = force_epoch {
-                            ctx.hub
-                                .mark_forced_delivered(frame.output_name.as_str(), epoch);
-                        }
-                        fps = fps.saturating_add(1);
-                        last = Some((frame.seq, frame.width, frame.height, frame.fds.len()));
+                    let started = Instant::now();
+                    if start_frame(&ctx, pipe, &mut warn_limiter, &render_node, &frame, multi) {
+                        // Other outputs keep encoding while the next frame's
+                        // fence is awaited; the frame (and its pool BO) stays
+                        // alive until its worker replies.
+                        in_flight.push(InFlight { frame, started });
                     } else if damage_full || force_epoch.is_some() {
                         // Full/dismiss frame failed encode — keep force pending
                         // and retry without waiting on the 5s/15s open backoff.
                         ctx.request_refresh();
                     }
-                    // Dropping `frame` returns its pool BO via SlotReleaseGuard.
                 }
+                collect_in_flight(
+                    &ctx,
+                    &mut pipes,
+                    &mut warn_limiter,
+                    in_flight,
+                    |done, encoded| {
+                        let frame = &done.frame;
+                        if encoded {
+                            ctx.last_encode_us.store(
+                                done.started.elapsed().as_micros() as u64,
+                                Ordering::Relaxed,
+                            );
+                            if let Some(epoch) = frame.force_epoch {
+                                ctx.hub
+                                    .mark_forced_delivered(frame.output_name.as_str(), epoch);
+                            }
+                            fps = fps.saturating_add(1);
+                            last = Some((frame.seq, frame.width, frame.height, frame.fds.len()));
+                        } else if frame.damage_full || frame.force_epoch.is_some() {
+                            ctx.request_refresh();
+                        }
+                        // Dropping `done` returns its pool BO via SlotReleaseGuard.
+                    },
+                );
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -1134,6 +1171,8 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
                     .unwrap_or_else(|| "none".into());
                 let fence_us = ctx.last_fence_us.load(Ordering::Relaxed);
                 let encode_us = ctx.last_encode_us.load(Ordering::Relaxed);
+                let ipc_us = ctx.last_ipc_us.load(Ordering::Relaxed);
+                let ring_overwrites = RING_OVERWRITES.load(Ordering::Relaxed);
                 tracing::debug!(
                     fps,
                     seq,
@@ -1144,12 +1183,15 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
                     encoder = %active,
                     fence_us,
                     encode_us,
+                    ipc_us,
+                    ring_overwrites,
                     bytes = ctx.bytes_encoded.load(Ordering::Relaxed),
                     "rudp host: encode rate"
                 );
                 // Latency HUD snapshot in encode_status (Settings / debug).
                 ctx.set_status(format!(
-                    "{active} | fence {fence_us}µs encode {encode_us}µs"
+                    "{active} | fence {fence_us}µs encode {encode_us}µs ipc {ipc_us}µs \
+                     ring overwrites {ring_overwrites}"
                 ));
             }
             fps = 0;
@@ -1163,9 +1205,15 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
     tracing::info!("rudp host: frame pipeline stopped");
 }
 
-/// Open (if needed) and encode one frame for its output. Returns `true` when
-/// encoded.
-fn process_frame(
+/// A frame handed to its output's encoder, waiting for packets.
+struct InFlight {
+    frame: ExportedFrame,
+    started: Instant,
+}
+
+/// Open (if needed) the output's encoder and start encoding `frame`. Returns
+/// `true` when the frame is in flight ([`collect_in_flight`] finishes it).
+fn start_frame(
     ctx: &FramePipelineCtx,
     pipe: &mut OutputPipe,
     warn_limiter: &mut WarnLimiter,
@@ -1296,21 +1344,122 @@ fn process_frame(
     let Some(active) = pipe.encoder.as_mut() else {
         return false;
     };
-    let codec = active.codec;
-    match encode_frame(
-        active.enc.as_mut(),
-        frame,
-        codec,
-        &ctx.video,
-        &ctx.bytes_encoded,
-    ) {
-        Ok(()) => {
+    let borrowed: Vec<_> = frame.fds.iter().map(|fd| fd.as_fd()).collect();
+    let input = EncodeInput {
+        seq: frame.seq,
+        width: frame.width,
+        height: frame.height,
+        stride: frame.stride,
+        fourcc: frame.fourcc,
+        modifier: frame.modifier,
+        fds: &borrowed,
+        offsets: &frame.offsets,
+        strides: &frame.strides,
+        damage_full: frame.damage_full,
+        damage: &frame.damage,
+    };
+    match active.enc.begin_frame(&input) {
+        Ok(()) => true,
+        Err(err) => {
+            finish_frame(ctx, pipe, warn_limiter, frame, Err(err));
+            false
+        }
+    }
+}
+
+/// Poll slice while waiting on workers (stop flag / timeout checks).
+const COLLECT_POLL_MS: i32 = 20;
+
+/// Wait for every in-flight frame's packets (each worker bounded by its own
+/// frame timeout), publishing each as soon as it lands. `on_done` gets the
+/// frame back with whether it encoded.
+fn collect_in_flight(
+    ctx: &FramePipelineCtx,
+    pipes: &mut HashMap<String, OutputPipe>,
+    warn_limiter: &mut WarnLimiter,
+    mut pending: Vec<InFlight>,
+    mut on_done: impl FnMut(InFlight, bool),
+) {
+    while !pending.is_empty() {
+        if ctx.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut pfds: Vec<libc::pollfd> = pending
+            .iter()
+            .filter_map(|f| {
+                let active = pipes.get(&f.frame.output_name)?.encoder.as_ref()?;
+                let fd = active.enc.completion_fd()?;
+                Some(libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+            })
+            .collect();
+        // Every frame waits on a worker socket: sleep until one replies.
+        if pfds.len() == pending.len() {
+            // SAFETY: valid pollfd array for its length.
+            unsafe {
+                libc::poll(
+                    pfds.as_mut_ptr(),
+                    pfds.len() as libc::nfds_t,
+                    COLLECT_POLL_MS,
+                );
+            }
+        }
+        let mut i = 0;
+        while i < pending.len() {
+            let name = pending[i].frame.output_name.clone();
+            let Some(pipe) = pipes.get_mut(&name) else {
+                on_done(pending.swap_remove(i), false);
+                continue;
+            };
+            let result = match pipe.encoder.as_mut() {
+                Some(active) => active.enc.try_finish(),
+                None => Err(EncodeError::Worker("encoder closed".into())),
+            };
+            match result {
+                Ok(None) => i += 1,
+                Ok(Some(packets)) => {
+                    let done = pending.swap_remove(i);
+                    let ok = finish_frame(ctx, pipe, warn_limiter, &done.frame, Ok(packets));
+                    on_done(done, ok);
+                }
+                Err(err) => {
+                    let done = pending.swap_remove(i);
+                    finish_frame(ctx, pipe, warn_limiter, &done.frame, Err(err));
+                    on_done(done, false);
+                }
+            }
+        }
+    }
+}
+
+/// Publish a finished frame's packets, or apply the failure policy (dead
+/// worker → bounded restart, otherwise skip + rate-limited warning). Returns
+/// `true` when encoded.
+fn finish_frame(
+    ctx: &FramePipelineCtx,
+    pipe: &mut OutputPipe,
+    warn_limiter: &mut WarnLimiter,
+    frame: &ExportedFrame,
+    result: Result<Vec<EncodedPacket>, EncodeError>,
+) -> bool {
+    let now = Instant::now();
+    match result {
+        Ok(packets) => {
+            let Some(active) = pipe.encoder.as_ref() else {
+                return false;
+            };
+            publish_packets(frame, active.codec, packets, &ctx.video, &ctx.bytes_encoded);
+            ctx.last_ipc_us
+                .store(active.enc.ipc_latency_us().unwrap_or(0), Ordering::Relaxed);
             ctx.frames_encoded.fetch_add(1, Ordering::Relaxed);
             pipe.supervisor
                 .record_success(now.duration_since(active.opened_at));
             true
         }
-        Err(err) if !active.enc.is_healthy() => {
+        Err(err) if pipe.encoder.as_ref().is_some_and(|a| !a.enc.is_healthy()) => {
             let msg = err.to_string();
             pipe.encoder = None;
             if ctx.stop.load(Ordering::Relaxed) {
@@ -1353,29 +1502,15 @@ fn process_frame(
     }
 }
 
-fn encode_frame(
-    enc: &mut dyn HwEncoder,
+/// Queue one frame's packets for fan-out / IPC forwarding. Ring-backed
+/// packets travel as descriptors; the host copies them out of the ring.
+fn publish_packets(
     frame: &ExportedFrame,
     codec: u8,
+    packets: Vec<EncodedPacket>,
     video: &EngineShared,
     bytes_encoded: &AtomicU64,
-) -> Result<(), EncodeError> {
-    let borrowed: Vec<_> = frame.fds.iter().map(|fd| fd.as_fd()).collect();
-    let input = EncodeInput {
-        seq: frame.seq,
-        width: frame.width,
-        height: frame.height,
-        stride: frame.stride,
-        fourcc: frame.fourcc,
-        modifier: frame.modifier,
-        fds: &borrowed,
-        offsets: &frame.offsets,
-        strides: &frame.strides,
-        damage_full: frame.damage_full,
-        damage: &frame.damage,
-    };
-    enc.submit(&input)?;
-    let packets = enc.drain()?;
+) {
     // Advertise (or refresh) this output's stream before its first packet.
     let Some(stream_id) =
         video
@@ -1383,10 +1518,14 @@ fn encode_frame(
             .publish(&frame.output_name, frame.width, frame.height, codec)
     else {
         tracing::warn!(output = %frame.output_name, "rudp encode: no free stream id");
-        return Ok(());
+        return;
     };
     for packet in packets {
         bytes_encoded.fetch_add(packet.data.len() as u64, Ordering::Relaxed);
+        let (data, ring) = match packet.data {
+            PacketData::Inline(bytes) => (bytes, None),
+            PacketData::Ring(r) => (Vec::new(), Some(r)),
+        };
         video.packet_outbox.push(OutboundPacket {
             stream_id,
             output_id: frame.output_name.clone(),
@@ -1408,11 +1547,11 @@ fn encode_frame(
                         h: r.h,
                     })
                     .collect(),
-                data: packet.data,
+                data,
+                ring,
             },
         });
     }
-    Ok(())
 }
 
 fn backend_label(backend: EncoderBackend) -> &'static str {

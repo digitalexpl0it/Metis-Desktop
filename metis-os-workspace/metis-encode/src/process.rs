@@ -5,19 +5,21 @@
 //! compositor (release builds use `panic = "abort"`, so in-process isolation
 //! is impossible for C crashes).
 
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+use metis_protocol::shm_ring::{RingReader, RingRef, create_ring, ring_size_for, seal_ring};
 
 use crate::HwEncoder;
 use crate::ipc::{self, FrameMeta, Message, RecvError, RecvLimits, Reply, Request};
 use crate::probe::probe_binary_path;
 use crate::types::{
-    EncodeError, EncodeInput, EncodeResult, EncodedPacket, EncoderConfig, EncoderInfo,
+    EncodeError, EncodeInput, EncodeResult, EncodedPacket, EncoderConfig, EncoderInfo, PacketData,
 };
 
 /// Worst case for Init: per-codec probes (3 s each, up to 4) plus the real open.
@@ -36,6 +38,35 @@ pub struct ProcessEncoder {
     keyframe_next: bool,
     healthy: bool,
     cancel: Option<Arc<AtomicBool>>,
+    /// Shared-memory ring the worker writes packet data into (sealed).
+    ring: Option<Arc<RingReader>>,
+    /// Frame sent with [`HwEncoder::begin_frame`] whose reply is outstanding:
+    /// send time and whether it asked for a keyframe.
+    in_flight: Option<(Instant, bool)>,
+    /// IPC hop of the last reply (worker send → parsed here), µs.
+    last_ipc_us: Option<u64>,
+}
+
+static NEXT_RING_ID: AtomicU64 = AtomicU64::new(1);
+
+/// `METIS_ENCODE_RING=0` keeps packet data inline on the socket (debug /
+/// benchmark baseline).
+fn ring_enabled() -> bool {
+    std::env::var("METIS_ENCODE_RING").map_or(true, |v| v != "0")
+}
+
+fn create_worker_ring(cfg: &EncoderConfig) -> Option<OwnedFd> {
+    if !ring_enabled() {
+        return None;
+    }
+    let size = ring_size_for(cfg.bitrate_kbps, cfg.width, cfg.height);
+    match create_ring(size) {
+        Ok(fd) => Some(fd),
+        Err(err) => {
+            tracing::warn!(%err, "metis-encode: ring unavailable — inline packets");
+            None
+        }
+    }
 }
 
 fn set_send_timeout(sock: &UnixStream, timeout: Duration) {
@@ -122,6 +153,7 @@ impl ProcessEncoder {
         drop(child_end);
         set_send_timeout(&parent_end, SEND_TIMEOUT);
 
+        let ring_fd = create_worker_ring(cfg);
         let mut this = Self {
             sock: parent_end,
             child: Some(child),
@@ -136,24 +168,43 @@ impl ProcessEncoder {
             keyframe_next: true,
             healthy: true,
             cancel,
+            ring: None,
+            in_flight: None,
+            last_ipc_us: None,
         };
 
         let init = Request::Init {
             cfg: cfg.clone(),
             render_node: render_node.to_string(),
+            ring: ring_fd.is_some(),
         };
-        this.send(&init, &[])?;
+        let init_fds: Vec<RawFd> = ring_fd.iter().map(|fd| fd.as_raw_fd()).collect();
+        this.send(&init, &init_fds)?;
         let limits = RecvLimits::within(INIT_TIMEOUT, this.cancel.clone());
         let reply: Message<Reply> = ipc::recv_message(&this.sock, &limits)
             .map_err(|e| this.fail(recv_err_to_encode(e, "init")))?;
         match reply.header {
-            Reply::Ready { info } => {
+            Reply::Ready { info, ring } => {
+                if let (true, Some(fd)) = (ring, ring_fd) {
+                    // The worker mapped it writable; seal before anyone else maps it.
+                    let id = NEXT_RING_ID.fetch_add(1, Ordering::Relaxed);
+                    let reader = seal_ring(fd.as_fd()).and_then(|()| RingReader::from_fd(fd, id));
+                    match reader {
+                        Ok(reader) => this.ring = Some(Arc::new(reader)),
+                        Err(err) => {
+                            return Err(
+                                this.fail(EncodeError::Worker(format!("ring setup: {err}")))
+                            );
+                        }
+                    }
+                }
                 tracing::info!(
                     backend = ?info.backend,
                     codec = ?info.codec,
                     encoder = %info.encoder_name,
                     width = info.width,
                     height = info.height,
+                    ring_bytes = this.ring.as_ref().map(|r| r.capacity()),
                     "metis-encode: isolated encode worker ready"
                 );
                 this.info = info;
@@ -178,35 +229,66 @@ impl ProcessEncoder {
             .map_err(|e| self.fail(EncodeError::Worker(format!("send: {e}"))))
     }
 
-    fn round_trip(&mut self, req: &Request, fds: &[RawFd]) -> EncodeResult<Vec<EncodedPacket>> {
-        if !self.healthy {
-            return Err(EncodeError::Worker("worker is not running".into()));
-        }
-        self.send(req, fds)?;
-        let limits = RecvLimits::within(FRAME_TIMEOUT, self.cancel.clone());
-        let reply: Message<Reply> = ipc::recv_message(&self.sock, &limits)
-            .map_err(|e| self.fail(recv_err_to_encode(e, "frame")))?;
+    /// Turn a `Packets` reply into packets (ring refs or inline bytes).
+    fn parse_reply(&mut self, reply: Message<Reply>) -> EncodeResult<Vec<EncodedPacket>> {
         match reply.header {
-            Reply::Packets { packets } => {
+            Reply::Packets {
+                packets,
+                sent_mono_us,
+            } => {
+                if sent_mono_us != 0 {
+                    self.last_ipc_us = Some(ipc::monotonic_us().saturating_sub(sent_mono_us));
+                }
+                let mut blob = reply.blob;
+                let single_inline =
+                    packets.len() == 1 && packets[0].ring.is_none() && !blob.is_empty();
                 let mut out = Vec::with_capacity(packets.len());
                 let mut offset = 0usize;
                 for meta in packets {
-                    let end = offset
-                        .checked_add(meta.len as usize)
-                        .filter(|end| *end <= reply.blob.len())
-                        .ok_or_else(|| {
-                            self.fail(EncodeError::Worker("packet blob out of range".into()))
-                        })?;
+                    let data = match meta.ring {
+                        Some(slice) => {
+                            let Some(reader) = self.ring.as_ref() else {
+                                return Err(self.fail(EncodeError::Worker(
+                                    "ring packet but no ring is mapped".into(),
+                                )));
+                            };
+                            if slice.len != meta.len {
+                                return Err(self.fail(EncodeError::Worker(
+                                    "ring slice length mismatch".into(),
+                                )));
+                            }
+                            PacketData::Ring(RingRef {
+                                reader: Arc::clone(reader),
+                                slice,
+                            })
+                        }
+                        None => {
+                            let end = offset
+                                .checked_add(meta.len as usize)
+                                .filter(|end| *end <= blob.len())
+                                .ok_or_else(|| {
+                                    self.fail(EncodeError::Worker(
+                                        "packet blob out of range".into(),
+                                    ))
+                                })?;
+                            let bytes = if single_inline && offset == 0 && end == blob.len() {
+                                std::mem::take(&mut blob)
+                            } else {
+                                blob[offset..end].to_vec()
+                            };
+                            offset = end;
+                            PacketData::Inline(bytes)
+                        }
+                    };
                     out.push(EncodedPacket {
                         seq: meta.seq,
                         codec: meta.codec,
                         is_keyframe: meta.is_keyframe,
-                        data: reply.blob[offset..end].to_vec(),
+                        data,
                         pts_us: meta.pts_us,
                         damage_full: meta.damage_full,
                         damage: meta.damage,
                     });
-                    offset = end;
                 }
                 Ok(out)
             }
@@ -218,6 +300,61 @@ impl ProcessEncoder {
                 }
             }
             Reply::Ready { .. } => Err(self.fail(EncodeError::Worker("unexpected ready".into()))),
+        }
+    }
+
+    fn recv_reply(&mut self, timeout: Duration, what: &str) -> EncodeResult<Vec<EncodedPacket>> {
+        let limits = RecvLimits::within(timeout, self.cancel.clone());
+        let reply: Message<Reply> = ipc::recv_message(&self.sock, &limits)
+            .map_err(|e| self.fail(recv_err_to_encode(e, what)))?;
+        self.parse_reply(reply)
+    }
+
+    fn round_trip(&mut self, req: &Request, fds: &[RawFd]) -> EncodeResult<Vec<EncodedPacket>> {
+        if !self.healthy {
+            return Err(EncodeError::Worker("worker is not running".into()));
+        }
+        self.send(req, fds)?;
+        self.recv_reply(FRAME_TIMEOUT, "frame")
+    }
+
+    /// Collect the in-flight frame's reply; `wait` = block until it arrives
+    /// (bounded by [`FRAME_TIMEOUT`] since it was sent).
+    fn finish_in_flight(&mut self, wait: bool) -> EncodeResult<Option<Vec<EncodedPacket>>> {
+        let Some((sent_at, keyframe)) = self.in_flight else {
+            return Ok(Some(std::mem::take(&mut self.pending)));
+        };
+        let left = FRAME_TIMEOUT.saturating_sub(sent_at.elapsed());
+        if !wait {
+            if left.is_zero() {
+                self.in_flight = None;
+                self.keyframe_next |= keyframe;
+                return Err(self.fail(EncodeError::Worker("frame: timed out".into())));
+            }
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                self.in_flight = None;
+                return Err(self.fail(EncodeError::Cancelled));
+            }
+            if !socket_readable(&self.sock) {
+                return Ok(None);
+            }
+        }
+        self.in_flight = None;
+        match self.recv_reply(left.max(Duration::from_millis(1)), "frame") {
+            Ok(mut packets) => {
+                let mut out = std::mem::take(&mut self.pending);
+                out.append(&mut packets);
+                Ok(Some(out))
+            }
+            Err(err) => {
+                // Retry the IDR on the next frame if this one never encoded.
+                self.keyframe_next |= keyframe;
+                Err(err)
+            }
         }
     }
 
@@ -235,12 +372,29 @@ impl HwEncoder for ProcessEncoder {
     }
 
     fn submit(&mut self, frame: &EncodeInput<'_>) -> EncodeResult<()> {
+        self.begin_frame(frame)?;
+        if let Some(packets) = self.finish_in_flight(true)? {
+            self.pending.extend(packets);
+        }
+        Ok(())
+    }
+
+    fn begin_frame(&mut self, frame: &EncodeInput<'_>) -> EncodeResult<()> {
+        if !self.healthy {
+            return Err(EncodeError::Worker("worker is not running".into()));
+        }
+        if self.in_flight.is_some() {
+            return Err(EncodeError::InvalidInput(
+                "previous frame still encoding".into(),
+            ));
+        }
         if frame.fds.is_empty() || frame.fds.len() > ipc::MAX_FDS {
             return Err(EncodeError::InvalidInput(format!(
                 "unsupported plane count {}",
                 frame.fds.len()
             )));
         }
+        let keyframe = std::mem::take(&mut self.keyframe_next);
         let meta = FrameMeta {
             seq: frame.seq,
             width: frame.width,
@@ -252,21 +406,24 @@ impl HwEncoder for ProcessEncoder {
             strides: frame.strides.to_vec(),
             damage_full: frame.damage_full,
             damage: frame.damage.to_vec(),
-            keyframe: std::mem::take(&mut self.keyframe_next),
+            keyframe,
             planes: frame.fds.len() as u32,
         };
         let fds: Vec<RawFd> = frame.fds.iter().map(|f| f.as_raw_fd()).collect();
-        match self.round_trip(&Request::Frame(meta), &fds) {
-            Ok(packets) => {
-                self.pending.extend(packets);
-                Ok(())
-            }
-            Err(err) => {
-                // Retry the IDR on the next frame if this one never encoded.
-                self.keyframe_next = true;
-                Err(err)
-            }
+        if let Err(err) = self.send(&Request::Frame(meta), &fds) {
+            self.keyframe_next |= keyframe;
+            return Err(err);
         }
+        self.in_flight = Some((Instant::now(), keyframe));
+        Ok(())
+    }
+
+    fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.in_flight.map(|_| self.sock.as_fd())
+    }
+
+    fn try_finish(&mut self) -> EncodeResult<Option<Vec<EncodedPacket>>> {
+        self.finish_in_flight(false)
     }
 
     fn drain(&mut self) -> EncodeResult<Vec<EncodedPacket>> {
@@ -274,7 +431,7 @@ impl HwEncoder for ProcessEncoder {
     }
 
     fn flush(&mut self) -> EncodeResult<Vec<EncodedPacket>> {
-        let mut out = std::mem::take(&mut self.pending);
+        let mut out = self.finish_in_flight(true)?.unwrap_or_default();
         if self.healthy {
             out.extend(self.round_trip(&Request::Flush, &[])?);
         }
@@ -288,6 +445,23 @@ impl HwEncoder for ProcessEncoder {
     fn is_healthy(&self) -> bool {
         self.healthy
     }
+
+    fn ipc_latency_us(&self) -> Option<u64> {
+        self.last_ipc_us
+    }
+}
+
+/// Non-blocking readability check (data, EOF, or error all count: the
+/// following receive reports which).
+fn socket_readable(sock: &UnixStream) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: sock.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, zero timeout.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    rc > 0
 }
 
 impl Drop for ProcessEncoder {

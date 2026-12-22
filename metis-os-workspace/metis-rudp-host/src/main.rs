@@ -8,7 +8,9 @@
 //! the session that owns it.
 #![deny(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,9 +19,11 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use metis_protocol::fd_pass::FdReader;
+use metis_protocol::shm_ring::{RingError, RingReader, RingSlice};
 use metis_protocol::{
-    CompToHost, HostToComp, IpcMicUplink, RUDP_HOST_IPC_VERSION, RudpHostInput, codec_from_str,
-    read_host_ipc_frame, write_host_ipc_frame,
+    CompToHost, HostToComp, IpcEncodedVideo, IpcMicUplink, RUDP_HOST_IPC_VERSION, RudpHostInput,
+    codec_from_str, read_host_ipc_frame, write_host_ipc_frame,
 };
 use metis_rudp_host::engine::{
     EngineShared, HostLink, MediaPacket, OutboundPacket, RudpAudioPacket, RudpClipboardOut,
@@ -33,6 +37,40 @@ const OUT_QUEUE: usize = 8192;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A compositor that stops draining the socket is treated as dead.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Encode rings mapped at once (one per output encoder; old ones are closed
+/// by the compositor). More is a misbehaving peer.
+const MAX_RINGS: usize = 8;
+/// Fds received but not yet claimed by a `VideoRing` frame.
+const MAX_PENDING_FDS: usize = 2;
+
+/// Read-only ring mappings announced by the compositor (reader thread only).
+#[derive(Default)]
+struct IpcRings {
+    rings: HashMap<u64, RingReader>,
+}
+
+impl IpcRings {
+    fn open(&mut self, ring_id: u64, fd: OwnedFd) -> Result<(), String> {
+        if self.rings.len() >= MAX_RINGS && !self.rings.contains_key(&ring_id) {
+            return Err(format!("more than {MAX_RINGS} encode rings"));
+        }
+        let reader =
+            RingReader::from_fd(fd, ring_id).map_err(|e| format!("ring {ring_id}: {e}"))?;
+        self.rings.insert(ring_id, reader);
+        Ok(())
+    }
+
+    fn close(&mut self, ring_id: u64) {
+        self.rings.remove(&ring_id);
+    }
+
+    /// Copy one access unit out of its ring.
+    fn read(&self, ring_id: u64, slice: RingSlice) -> Result<Vec<u8>, RingError> {
+        let ring = self.rings.get(&ring_id).ok_or(RingError::Invalid)?;
+        ring.read(slice)
+    }
+}
 
 /// [`HostLink`] that forwards engine callbacks to the compositor over IPC.
 struct IpcLink {
@@ -76,6 +114,10 @@ impl HostLink for IpcLink {
             // even when the desktop is idle.
             self.send(HostToComp::RefreshVideo);
         }
+    }
+
+    fn video_lost(&self) {
+        self.send(HostToComp::VideoLost);
     }
 
     fn set_stream_quality(&self, quality: String) {
@@ -168,8 +210,38 @@ fn stream_info_from_ipc(s: metis_protocol::IpcStreamInfo) -> StreamInfo {
     }
 }
 
-/// Apply one compositor message to the engine. Returns `false` on `Shutdown`.
-fn apply(shared: &Arc<EngineShared>, bind: SocketAddr, msg: CompToHost) -> bool {
+fn push_video(shared: &EngineShared, v: IpcEncodedVideo, data: Vec<u8>) {
+    shared.packet_outbox.push(OutboundPacket {
+        stream_id: v.stream_id,
+        output_id: v.output_id,
+        width: v.width,
+        height: v.height,
+        packet: MediaPacket {
+            seq: v.seq,
+            pts_us: v.pts_us,
+            codec: codec_from_str(&v.codec),
+            is_keyframe: v.is_keyframe,
+            damage_full: v.damage_full,
+            damage: v.damage,
+            data,
+            ring: None,
+        },
+    });
+}
+
+/// Apply one compositor message to the engine. `fd` is the frame's
+/// `SCM_RIGHTS` fd (only `VideoRing` carries one). Returns `Ok(false)` on
+/// `Shutdown`; `Err` is a protocol violation that ends the connection.
+fn apply(
+    shared: &Arc<EngineShared>,
+    bind: SocketAddr,
+    rings: &mut IpcRings,
+    msg: CompToHost,
+    fd: Option<OwnedFd>,
+) -> Result<bool, String> {
+    if msg.carries_fd() != fd.is_some() {
+        return Err("ipc frame fd does not match its message".into());
+    }
     match msg {
         CompToHost::Config {
             ipc_version,
@@ -211,23 +283,26 @@ fn apply(shared: &Arc<EngineShared>, bind: SocketAddr, msg: CompToHost) -> bool 
                 .streams
                 .replace(streams.into_iter().map(stream_info_from_ipc).collect());
         }
-        CompToHost::EncodedVideo(v) => {
-            shared.packet_outbox.push(OutboundPacket {
-                stream_id: v.stream_id,
-                output_id: v.output_id,
-                width: v.width,
-                height: v.height,
-                packet: MediaPacket {
-                    seq: v.seq,
-                    pts_us: v.pts_us,
-                    codec: codec_from_str(&v.codec),
-                    is_keyframe: v.is_keyframe,
-                    damage_full: v.damage_full,
-                    damage: v.damage,
-                    data: v.data,
-                },
-            });
+        CompToHost::EncodedVideo(mut v) => {
+            let data = std::mem::take(&mut v.data);
+            push_video(shared, v, data);
         }
+        CompToHost::VideoRing { ring_id, .. } => {
+            let Some(fd) = fd else {
+                return Err("VideoRing without its fd".into());
+            };
+            rings.open(ring_id, fd)?;
+        }
+        CompToHost::VideoRingClosed { ring_id } => rings.close(ring_id),
+        CompToHost::EncodedVideoRef(r) => match rings.read(r.ring_id, r.slice) {
+            Ok(data) => push_video(shared, r.video, data),
+            Err(err) => {
+                // Lapped by the encoder (we fell behind) or unknown ring:
+                // drop this AU and heal the stream with a full frame.
+                tracing::debug!(%err, ring = r.ring_id, seq = r.video.seq, "rudp host: ring AU lost");
+                shared.link.video_lost();
+            }
+        },
         CompToHost::EncodedAudio(a) => {
             if let Ok(mut slot) = shared.audio.latest.lock() {
                 *slot = Some(RudpAudioPacket {
@@ -246,9 +321,9 @@ fn apply(shared: &Arc<EngineShared>, bind: SocketAddr, msg: CompToHost) -> bool 
         CompToHost::ClipboardOut { serial, mime, text } => {
             shared.store_clipboard(RudpClipboardOut { serial, mime, text });
         }
-        CompToHost::Shutdown => return false,
+        CompToHost::Shutdown => return Ok(false),
     }
-    true
+    Ok(true)
 }
 
 fn run() -> Result<(), String> {
@@ -260,12 +335,18 @@ fn run() -> Result<(), String> {
     stream
         .set_write_timeout(Some(WRITE_TIMEOUT))
         .map_err(|e| format!("ipc write timeout: {e}"))?;
-    let mut reader = stream.try_clone().map_err(|e| format!("ipc clone: {e}"))?;
+    let mut reader = FdReader::new(
+        stream.try_clone().map_err(|e| format!("ipc clone: {e}"))?,
+        MAX_PENDING_FDS,
+    );
     let mut writer = stream;
 
     // First frame must be `Config`.
     let first: CompToHost = read_host_ipc_frame(&mut reader)?
         .ok_or_else(|| "compositor closed the socket before Config".to_string())?;
+    if reader.pending_fds() > 0 {
+        return Err("unexpected fd with Config".into());
+    }
     let CompToHost::Config {
         ipc_version,
         bind,
@@ -332,11 +413,20 @@ fn run() -> Result<(), String> {
     std::thread::Builder::new()
         .name("metis-rudp-ipc-r".into())
         .spawn(move || {
+            let mut rings = IpcRings::default();
             loop {
                 match read_host_ipc_frame::<_, CompToHost>(&mut reader) {
                     Ok(Some(msg)) => {
-                        if !apply(&reader_shared, bind_addr, msg) {
-                            break;
+                        let fd = reader.take_fd();
+                        match apply(&reader_shared, bind_addr, &mut rings, msg, fd) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(err) => {
+                                if let Ok(mut slot) = reader_err.lock() {
+                                    *slot = Some(err);
+                                }
+                                break;
+                            }
                         }
                     }
                     Ok(None) => {
@@ -392,6 +482,10 @@ mod tests {
     use metis_protocol::{IpcEncodedVideo, codec_to_str};
     use metis_rudp_host::engine::NullLink;
 
+    fn ap(shared: &Arc<EngineShared>, bind: SocketAddr, msg: CompToHost) -> bool {
+        apply(shared, bind, &mut IpcRings::default(), msg, None).expect("apply")
+    }
+
     fn shared() -> Arc<EngineShared> {
         Arc::new(EngineShared::new(
             Arc::new(NullLink),
@@ -407,13 +501,13 @@ mod tests {
     fn apply_routes_state_and_media() {
         let shared = shared();
         let bind: SocketAddr = "127.0.0.1:7843".parse().expect("addr");
-        assert!(apply(
+        assert!(ap(
             &shared,
             bind,
             CompToHost::PointerLocked { locked: true }
         ));
         assert!(shared.pointer_locked.load(Ordering::Relaxed));
-        assert!(apply(
+        assert!(ap(
             &shared,
             bind,
             CompToHost::StreamAnnounce {
@@ -429,7 +523,7 @@ mod tests {
         let snap = shared.streams.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].codec, metis_protocol::CODEC_HEVC);
-        assert!(apply(
+        assert!(ap(
             &shared,
             bind,
             CompToHost::EncodedVideo(IpcEncodedVideo {
@@ -444,14 +538,14 @@ mod tests {
         let pkt = shared.packet_outbox.pop().expect("queued");
         assert_eq!(pkt.packet.data, vec![1, 2, 3]);
         assert_eq!(pkt.packet.codec, metis_protocol::CODEC_HEVC);
-        assert!(!apply(&shared, bind, CompToHost::Shutdown));
+        assert!(!ap(&shared, bind, CompToHost::Shutdown));
     }
 
     #[test]
     fn config_updates_policy_without_rebind() {
         let shared = shared();
         let bind: SocketAddr = "127.0.0.1:7843".parse().expect("addr");
-        assert!(apply(
+        assert!(ap(
             &shared,
             bind,
             CompToHost::Config {
@@ -479,5 +573,76 @@ mod tests {
     fn parse_bind_rejects_garbage() {
         assert!(parse_bind("not an addr").is_err());
         assert!(parse_bind("0.0.0.0:7843").is_ok());
+    }
+
+    #[test]
+    fn ring_refs_resolve_and_lost_records_are_dropped() {
+        use metis_protocol::IpcEncodedVideoRef;
+        use metis_protocol::shm_ring::{RING_MIN_DATA, RingWriter, create_ring, seal_ring};
+        use std::os::fd::AsFd;
+
+        let shared = shared();
+        let bind: SocketAddr = "127.0.0.1:7843".parse().expect("addr");
+        let mut rings = IpcRings::default();
+        let fd = create_ring(RING_MIN_DATA).expect("ring");
+        let mut writer = RingWriter::from_fd(fd.as_fd()).expect("writer");
+        seal_ring(fd.as_fd()).expect("seal");
+        let slice = writer.write(&[9, 8, 7]).expect("write");
+
+        let announce = CompToHost::VideoRing {
+            ring_id: 11,
+            size: RING_MIN_DATA as u64,
+        };
+        // A VideoRing without its fd (or any other frame with one) is fatal.
+        assert!(apply(&shared, bind, &mut rings, announce.clone(), None).is_err());
+        assert!(
+            apply(
+                &shared,
+                bind,
+                &mut rings,
+                CompToHost::Shutdown,
+                Some(fd.try_clone().expect("dup"))
+            )
+            .is_err()
+        );
+        assert!(apply(&shared, bind, &mut rings, announce, Some(fd)).expect("open"));
+
+        let video_ref = |ring_id, slice| {
+            CompToHost::EncodedVideoRef(IpcEncodedVideoRef {
+                video: IpcEncodedVideo {
+                    stream_id: 1,
+                    output_id: "DP-1".into(),
+                    codec: "h264".into(),
+                    ..Default::default()
+                },
+                ring_id,
+                slice,
+            })
+        };
+        assert!(apply(&shared, bind, &mut rings, video_ref(11, slice), None).expect("ref"));
+        let pkt = shared.packet_outbox.pop().expect("queued");
+        assert_eq!(pkt.packet.data, vec![9, 8, 7]);
+
+        // Unknown ring / bogus slice: dropped, connection stays up.
+        assert!(apply(&shared, bind, &mut rings, video_ref(99, slice), None).expect("ref"));
+        let bogus = RingSlice {
+            pos: 1 << 40,
+            len: 3,
+        };
+        assert!(apply(&shared, bind, &mut rings, video_ref(11, bogus), None).expect("ref"));
+        assert!(shared.packet_outbox.pop().is_none());
+
+        assert!(
+            apply(
+                &shared,
+                bind,
+                &mut rings,
+                CompToHost::VideoRingClosed { ring_id: 11 },
+                None
+            )
+            .expect("close")
+        );
+        assert!(apply(&shared, bind, &mut rings, video_ref(11, slice), None).expect("ref"));
+        assert!(shared.packet_outbox.pop().is_none());
     }
 }

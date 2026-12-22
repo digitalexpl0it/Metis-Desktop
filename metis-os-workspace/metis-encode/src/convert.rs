@@ -307,7 +307,7 @@ pub(crate) unsafe fn drain_packets(
                 seq,
                 codec,
                 is_keyframe: ((*packet).flags & ffi::AV_PKT_FLAG_KEY) != 0,
-                data,
+                data: data.into(),
                 pts_us,
                 damage_full,
                 damage: damage.to_vec(),
