@@ -7,6 +7,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+### Changed
+
+- **Window titles and lock screen text are now properly shaped.** Arabic letters
+  join, ligatures and combining marks render correctly, and mixed
+  right-to-left / left-to-right titles lay out in the right order. Characters
+  your main font lacks (Chinese, Japanese, Hebrew, symbols, …) fall back to
+  another installed font instead of showing boxes. The lock screen's button
+  tooltips also gained right-to-left support.
+- Dropped the unmaintained `fontdue` / `ttf-parser` font stack from the
+  compositor (RUSTSEC-2026-0192).
+
 ## [0.1.0.34] - 2026-12-20
 
 ### Security

@@ -23,8 +23,13 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 directories = "6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-fontdue = "0.9"
+# Compositor-drawn text (titles, lock screen): HarfBuzz-compatible shaping over
+# skrifa outlines (one read-fonts parser), rasterized with tiny-skia.
+harfrust = "0.16"
+skrifa = "0.50"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 unicode-bidi = "0.3"
+unicode-script = "0.5"
 metis-i18n = { workspace = true }
 thiserror = { workspace = true }
 xcursor = "0.3"

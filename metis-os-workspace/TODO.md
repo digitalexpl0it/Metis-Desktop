@@ -328,7 +328,7 @@ Not all items are urgent; tick as capacity allows. Cross-links: [`SECURITY.md`](
 - [x] **`cargo deny` tighten** (2026-10-10) — `multiple-versions = "deny"` with
       `[bans.skip]` snapshot of current lockfile duplicates; `unmaintained` /
       `unsound` scope `all` with documented `[advisories.ignore]` for
-      Smithay/`paste`, fontdue/rustybuzz, opus/`audiopus_sys`, and
+      Smithay/`paste`, fontdue/rustybuzz (both since removed), opus/`audiopus_sys`, and
       reed-solomon (`instant`/`lru`). Residual: shrink skips/ignores when those
       trees upgrade (cargo-deny 0.20 uses scopes, not warn/deny lints).
 - [x] **Dependency security hardening** (2026-12-20) — `cargo update`; rustls
@@ -340,7 +340,7 @@ Not all items are urgent; tick as capacity allows. Cross-links: [`SECURITY.md`](
       vault known-answer test; vault / portal key material straight from
       `getrandom`; daily scheduled `cargo deny check advisories` in CI.
       Remaining ignores carry their rationale in `deny.toml`: `paste`
-      (pixman), `ttf-parser` (fontdue), `audiopus_sys` (kept for distro
+      (pixman), `audiopus_sys` (kept for distro
       libopus), `instant` / `lru` 0.7 (RUDP FEC wire format), chrono.
 
 ---
@@ -1416,12 +1416,16 @@ strings, and lays out correctly for RTL scripts — without per-string rebuilds.
 - [x] **RTL support** — GTK default direction; compositor lock text via
       `unicode-bidi` visual order (the unused `rustybuzz` probe was removed in
       the 2026-12 dependency hardening).
-- [ ] **Compositor text shaping** — lock screen / SSD titles rasterize per code
-      point with `fontdue` (no Arabic joining or ligatures). Move to
-      `harfrust` shaping + `skrifa` glyph outlines; that also drops the
-      unmaintained `ttf-parser` (RUSTSEC-2026-0192).
-- [x] **Fonts / CJK & complex scripts** — fontconfig + Noto CJK/Arabic fallbacks
-      in decoration/lock font loader; documented in `docs/I18N.md`.
+- [x] **Compositor text shaping** (2026-12-21) — lock screen, lock tooltips
+      and SSD titles go through `text_layout`: bidi visual runs → face/script
+      items → `harfrust` shaping (Arabic joining, ligatures, marks, kerning) →
+      `skrifa` outlines filled by `tiny-skia`. Per-character fallback walks
+      fontconfig's sorted `sans` list using its charsets (one `fc-match` at
+      startup; faces load on first use). Dropped `fontdue` and the unmaintained
+      `ttf-parser` (RUSTSEC-2026-0192 ignore removed).
+- [x] **Fonts / CJK & complex scripts** — fontconfig sorted fallback stack
+      (`text_layout::FontStack`) shared by decoration and lock; documented in
+      `docs/I18N.md`.
 
 ### D. Polish
 

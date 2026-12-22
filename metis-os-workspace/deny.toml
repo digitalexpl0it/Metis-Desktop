@@ -23,9 +23,6 @@ ignore = [
     # Unmaintained proc-macro (build-time only). Still pulled by pixman 0.2.1 at
     # Smithay HEAD (ac5991e, 2026-12-18); clears when pixman drops it.
     { id = "RUSTSEC-2024-0436", reason = "paste (build-time) via pixman <- smithay; no upstream fix yet" },
-    # fontdue 0.9.5 (latest) still parses fonts with ttf-parser. Inputs are
-    # fontconfig-resolved system fonts. Replace with skrifa-based rasterizing.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser via fontdue 0.9.5 (latest); unmaintained, not a vuln" },
     # opus 0.4 swaps to opusic-sys, which force-bundles a static libopus. Keeping
     # 0.3 links the distro's libopus.so dynamically, so libopus CVE fixes arrive
     # through apt/pacman instead of waiting for a Metis rebuild.

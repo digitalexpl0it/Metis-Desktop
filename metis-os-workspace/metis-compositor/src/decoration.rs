@@ -4,16 +4,16 @@
 //! the compositor is responsible for drawing the chrome around each tiled app
 //! window. We draw it with cheap `SolidColorRenderElement`s for the titlebar,
 //! border edges and the three macOS-style control buttons, plus a cached
-//! `fontdue`-rasterized texture for the window title.
+//! shaped (`harfrust` + `skrifa`, see `text_layout`) texture for the window title.
 //!
 //! The decoration rects live in the gap between the tile frame (full cell) and
 //! the client surface (inset by titlebar + border via `app_tile_body_rect`), so
 //! they never overlap the client buffer.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fontdue::Font;
 use metis_grid::{APP_TILE_HEADER_PX, PixelRect};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -23,6 +23,8 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{Color32F, ImportAll, ImportMem, Renderer};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform};
+
+use crate::text_layout::FontStack;
 
 // Muted, desaturated control colors tuned to the dark slate theme rather than the
 // stock bright "traffic light" palette — they read as part of the chrome, not as
@@ -304,7 +306,7 @@ pub struct DecoRefresh {
 
 /// Persistent decoration resources owned by `MetisState`.
 pub struct DecorationRuntime {
-    font: Option<Font>,
+    font: Option<Arc<FontStack>>,
     ids: HashMap<(u32, u8), Id>,
     titles: HashMap<u32, CachedTitle>,
     buttons: HashMap<(u32, u8), CachedButton>,
@@ -338,7 +340,7 @@ pub struct DecorationRuntime {
 impl Default for DecorationRuntime {
     fn default() -> Self {
         Self {
-            font: load_font(),
+            font: FontStack::system(),
             ids: HashMap::new(),
             titles: HashMap::new(),
             buttons: HashMap::new(),
@@ -1222,7 +1224,7 @@ pub fn control_hitboxes(frame: PixelRect, compact: bool) -> Vec<(DecoControl, Pi
 /// is. Returns premultiplied RGBA `(pixels, width, height)`, or `None` when the
 /// string is empty/too small.
 fn rasterize(
-    font: &Font,
+    font: &FontStack,
     text: &str,
     font_px: f32,
     color: [f32; 4],
@@ -1241,14 +1243,11 @@ fn rasterize(
     let text_h = (font_px * 1.4).ceil() as i32;
     let baseline = pad_y + font_px.round() as i32;
 
-    let mut pen_x = 0f32;
-    let mut placements: Vec<(fontdue::Metrics, Vec<u8>, i32)> = Vec::new();
-    for ch in text.chars().take(256) {
-        let (metrics, bitmap) = font.rasterize(ch, font_px);
-        placements.push((metrics, bitmap, pen_x.round() as i32));
-        pen_x += metrics.advance_width;
+    let line = font.shape(text, font_px);
+    if line.is_empty() {
+        return None;
     }
-    let text_w = pen_x.ceil() as i32;
+    let text_w = line.width().ceil() as i32;
     if text_w <= 0 || text_h <= 0 {
         return None;
     }
@@ -1305,37 +1304,14 @@ fn rasterize(
     }
 
     // 2) Text composited over the pill with source-over (premultiplied) blending.
-    let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
-    for (metrics, bitmap, pen) in &placements {
-        let gx = pad_x + pen + metrics.xmin;
-        let gy = baseline - metrics.ymin - metrics.height as i32;
-        for row in 0..metrics.height as i32 {
-            let py = gy + row;
-            if py < 0 || py >= height {
-                continue;
-            }
-            for col in 0..metrics.width as i32 {
-                let px = gx + col;
-                if px < 0 || px >= width {
-                    continue;
-                }
-                let sa = bitmap[(row * metrics.width as i32 + col) as usize] as f32 / 255.0 * ca;
-                if sa <= 0.0 {
-                    continue;
-                }
-                let idx = ((py * width + px) * 4) as usize;
-                let inv = 1.0 - sa;
-                let dr = pixels[idx] as f32 / 255.0;
-                let dg = pixels[idx + 1] as f32 / 255.0;
-                let db = pixels[idx + 2] as f32 / 255.0;
-                let da = pixels[idx + 3] as f32 / 255.0;
-                pixels[idx] = (((cr * sa + dr * inv).clamp(0.0, 1.0)) * 255.0) as u8;
-                pixels[idx + 1] = (((cg * sa + dg * inv).clamp(0.0, 1.0)) * 255.0) as u8;
-                pixels[idx + 2] = (((cb * sa + db * inv).clamp(0.0, 1.0)) * 255.0) as u8;
-                pixels[idx + 3] = (((sa + da * inv).clamp(0.0, 1.0)) * 255.0) as u8;
-            }
-        }
-    }
+    line.draw(
+        &mut pixels,
+        width,
+        height,
+        pad_x as f32,
+        baseline as f32,
+        color,
+    );
     Some((pixels, width, height))
 }
 
@@ -1757,44 +1733,4 @@ fn signature(windows: &[WindowDeco]) -> u64 {
         mix(-1);
     }
     h
-}
-
-/// Load a UI font for titles: ask fontconfig, then fall back to common paths
-/// (including CJK / Arabic Noto families for Phase 8 locale coverage).
-pub(crate) fn load_font() -> Option<Font> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    for query in ["sans", "Noto Sans", "Noto Sans CJK", "Noto Sans Arabic"] {
-        if let Ok(out) = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", query])
-            .output()
-            && out.status.success()
-        {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                candidates.push(p.into());
-            }
-        }
-    }
-    candidates.extend(
-        [
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        ]
-        .iter()
-        .map(std::path::PathBuf::from),
-    );
-
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(font) = Font::from_bytes(bytes, fontdue::FontSettings::default())
-        {
-            tracing::info!(path = %path.display(), "decoration: loaded title font");
-            return Some(font);
-        }
-    }
-    tracing::warn!("decoration: no title font found; titles will be blank");
-    None
 }

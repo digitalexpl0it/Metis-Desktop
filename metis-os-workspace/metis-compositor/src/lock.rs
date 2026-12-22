@@ -2,8 +2,8 @@
 //!
 //! When locked, the compositor stops rendering and delivering input to clients
 //! entirely. It draws its own lock UI (background + optional blur/dim + clock +
-//! password field) using the same `fontdue` text pipeline the window
-//! decorations use, and captures every key into a password buffer. Enter runs
+//! password field) using the same shaped text pipeline (`text_layout`) the
+//! window decorations use, and captures every key into a password buffer. Enter runs
 //! PAM authentication on a worker thread (PAM blocks), and the boolean result is
 //! marshaled back onto the event loop through a [`calloop`] channel so the
 //! unlock / error handling runs on the main thread.
@@ -14,9 +14,9 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::time::Duration;
 
-use fontdue::Font;
 use metis_config::{GradientDirection, LockBackgroundSource, LockConfig};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -36,6 +36,7 @@ use crate::night_light::{RenderTargetInfo, premultiply};
 use crate::pam_auth::{self, pam_check, pam_service};
 use crate::render::OutputStack;
 use crate::state::MetisState;
+use crate::text_layout::FontStack;
 
 /// Fixed Gaussian radius (in texels) used for the frosted lock background — a
 /// good deal heavier than the bar's backdrop blur.
@@ -80,7 +81,7 @@ pub struct LockState {
     /// so blink rate is stable even when the session is otherwise idle (wall-clock
     /// sampling at the same 500 ms cadence aliases into a harsh strobe).
     caret_on: bool,
-    font: Option<Font>,
+    font: Option<Arc<FontStack>>,
     font_loaded: bool,
     /// Decoded background base textures keyed by `(width, height, config-sig)`.
     /// The raw texture is kept alongside the buffer so the blur shader can sample
@@ -460,7 +461,7 @@ impl MetisState {
             return Vec::new();
         }
         if !self.lock.font_loaded {
-            self.lock.font = crate::decoration::load_font();
+            self.lock.font = FontStack::system();
             self.lock.font_loaded = true;
         }
 
@@ -640,7 +641,7 @@ impl MetisState {
         let key = text_key(text, px, color);
         if !self.lock.text_cache.contains_key(&key) {
             let font = self.lock.font.as_ref()?;
-            let (pixels, w, h) = crate::text_layout::rasterize_text_bidi(font, text, px, color)?;
+            let (pixels, w, h) = crate::text_layout::rasterize_text(font, text, px, color)?;
             let Ok(texture) =
                 renderer.import_memory(&pixels, Fourcc::Abgr8888, (w, h).into(), false)
             else {
@@ -1057,67 +1058,6 @@ fn text_key(text: &str, px: f32, color: [f32; 4]) -> u64 {
     h.finish()
 }
 
-/// Rasterize `text` at `font_px` into a premultiplied RGBA buffer on a fully
-/// transparent background. Returns `(pixels, width, height)`.
-fn rasterize_text(
-    font: &Font,
-    text: &str,
-    font_px: f32,
-    color: [f32; 4],
-) -> Option<(Vec<u8>, i32, i32)> {
-    if text.is_empty() {
-        return None;
-    }
-    let pad = (font_px * 0.3).ceil() as i32;
-    let mut pen = 0f32;
-    let mut placements: Vec<(fontdue::Metrics, Vec<u8>, i32)> = Vec::new();
-    for ch in text.chars().take(256) {
-        let (metrics, bitmap) = font.rasterize(ch, font_px);
-        placements.push((metrics, bitmap, pen.round() as i32));
-        pen += metrics.advance_width;
-    }
-    let text_w = pen.ceil() as i32;
-    let width = (text_w + 2 * pad).clamp(1, 8192);
-    let height = ((font_px * 1.5).ceil() as i32 + 2 * pad).clamp(1, 512);
-    let baseline = pad + font_px.round() as i32;
-
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
-    for (metrics, bitmap, pen_x) in &placements {
-        let gx = pad + pen_x + metrics.xmin;
-        let gy = baseline - metrics.ymin - metrics.height as i32;
-        for row in 0..metrics.height as i32 {
-            let py = gy + row;
-            if py < 0 || py >= height {
-                continue;
-            }
-            for col in 0..metrics.width as i32 {
-                let px = gx + col;
-                if px < 0 || px >= width {
-                    continue;
-                }
-                let cov = bitmap[(row * metrics.width as i32 + col) as usize] as f32 / 255.0;
-                let a = cov * ca;
-                if a <= 0.0 {
-                    continue;
-                }
-                let idx = ((py * width + px) * 4) as usize;
-                // Source-over with premultiplied alpha (destination starts clear).
-                let inv = 1.0 - a;
-                let dr = pixels[idx] as f32 / 255.0;
-                let dg = pixels[idx + 1] as f32 / 255.0;
-                let db = pixels[idx + 2] as f32 / 255.0;
-                let da = pixels[idx + 3] as f32 / 255.0;
-                pixels[idx] = (((cr * a) + dr * inv).clamp(0.0, 1.0) * 255.0) as u8;
-                pixels[idx + 1] = (((cg * a) + dg * inv).clamp(0.0, 1.0) * 255.0) as u8;
-                pixels[idx + 2] = (((cb * a) + db * inv).clamp(0.0, 1.0) * 255.0) as u8;
-                pixels[idx + 3] = (((a) + da * inv).clamp(0.0, 1.0) * 255.0) as u8;
-            }
-        }
-    }
-    Some((pixels, width, height))
-}
-
 /// Cover-crop an image to `out_w × out_h` (fill, center-cropped). Mirrors the
 /// wallpaper runtime's cover behavior.
 fn cover_crop_rgba(rgba: &image::RgbaImage, out_w: u32, out_h: u32) -> Vec<u8> {
@@ -1377,8 +1317,9 @@ fn rasterize_caret(w: i32, h: i32) -> Option<(Vec<u8>, i32, i32)> {
 }
 
 /// Rasterize a pill tooltip: a dark rounded background with the label centered.
-fn rasterize_tooltip(font: &Font, label: &str) -> Option<(Vec<u8>, i32, i32)> {
-    let (txt, tw, th) = rasterize_text(font, label, 18.0, [1.0, 1.0, 1.0, 0.98])?;
+fn rasterize_tooltip(font: &FontStack, label: &str) -> Option<(Vec<u8>, i32, i32)> {
+    let (txt, tw, th) =
+        crate::text_layout::rasterize_text(font, label, 18.0, [1.0, 1.0, 1.0, 0.98])?;
     let margin_x = 12i32;
     let w = (tw + 2 * margin_x).clamp(1, 2048);
     let h = th.clamp(1, 512);
