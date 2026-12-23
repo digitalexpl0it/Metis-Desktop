@@ -69,9 +69,19 @@ does not appear again. Reopen it anytime from **Settings → Appearance → Run 
 again**, or with `metis-cmd.sh show-onboarding`. Disable for dev with
 `METIS_NO_ONBOARDING=1`.
 
-**Install Metis.** Prefer the Ubuntu `.deb` from GitHub Releases when available
-([`docs/PACKAGING.md`](PACKAGING.md)); developers can still use
-`./run-metis.sh --install-session` for a `/usr/local` greeter entry.
+**Install Metis.** Metis supports Ubuntu 26.04+, Arch Linux and NixOS
+([`docs/PACKAGING.md`](PACKAGING.md)):
+
+- **Ubuntu 26.04+:** `sudo apt install ./metis-desktop_*.ubuntu26.04.deb`
+  (GitHub Releases).
+- **Arch:** `sudo pacman -U ./metis-desktop-*-x86_64.pkg.tar.zst`
+  (GitHub Releases), or `./install.sh --pkg` from a clone. Trying it in a VM
+  first: [`ARCH.md`](ARCH.md).
+- **NixOS:** import the flake's `nixosModules.default` and set
+  `programs.metis.enable = true` ([`nix/README.md`](../nix/README.md)).
+
+Developers can still use `./install.sh` (or `./run-metis.sh --install-session`)
+for a `/usr/local` greeter entry.
 
 ---
 
@@ -310,7 +320,8 @@ ScreenCast, Background, PowerProfileMonitor); file dialogs and notifications
 prefer **`xdg-desktop-portal-gtk`**. Flatpak apps are ordinary Wayland clients —
 Metis does not ship a separate Flatpak runner.
 
-**Host prerequisites** (Debian/Ubuntu shown; use your distro's packages otherwise):
+**Host prerequisites** (Ubuntu shown; on Arch: `sudo pacman -S flatpak
+xdg-desktop-portal xdg-desktop-portal-gtk`; on NixOS: `services.flatpak.enable = true`):
 
 ```bash
 # Flatpak + the portal stack Metis relies on for file dialogs, notifications,
@@ -649,7 +660,7 @@ gamescope -W 1920 -H 1080 -f -- %command%
 
 Metis stays the session compositor; Gamescope nests inside it for that game
 (frame limit, scaling, FSR). Install it with `sudo apt install gamescope`
-(Ubuntu 26.04 / Debian 13) or `sudo pacman -S gamescope` (Arch).
+(Ubuntu 26.04) or `sudo pacman -S gamescope` (Arch).
 
 **SteamOS / handheld (experimental).** Valve's SteamOS 3.x uses Gamescope for
 handheld Gaming Mode and KDE for Desktop Mode. Running Metis *on* SteamOS
@@ -1142,8 +1153,8 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   active profile); VPN import (OpenVPN `.ovpn`, WireGuard `.conf`) plus
   **Add OpenVPN…** / **Add WireGuard…** top-slide forms, autoconnect toggle, and
   connect/disconnect/delete for NetworkManager profiles. Machines without a
-  Wi-Fi adapter hide the Wireless and DNS tabs. On Debian/Ubuntu/Mint install
-  `network-manager-openvpn` for OpenVPN; WireGuard is built into modern
+  Wi-Fi adapter hide the Wireless and DNS tabs. On Ubuntu install
+  `network-manager-openvpn` (Arch: `networkmanager-openvpn`) for OpenVPN; WireGuard is built into modern
   NetworkManager. Edge-bar **VPN** icon toggles connect/disconnect.
 - **Calendars** — calendar accounts (local / CalDAV / Thunderbird / Microsoft
   365) used by the Notification Center calendar. **Add account** uses a
@@ -1825,7 +1836,7 @@ changes live.
 | Background picker feels sluggish with many system wallpapers | Use the page controls / filters (2026-09-19); thumbs load async and cache. Prefer **Metis** or **Your pictures** if you do not need distro images |
 | Wallpaper flashes black / takes seconds before the fade when changing Background | Rebuild/reinstall compositor + Settings (2026-09-19): soft hold + crossfade; RGBA cache under `~/.cache/metis/wallpaper-rgba/`. Prefer a release build. First browse of a page warms the cache |
 | Bottom edge bar freezes while Settings (or another maximized window) is open | Rebuild/reinstall compositor (2026-09-19): maximized reclamp no longer storms configures from CSD shadow bbox overflow |
-| Missing layer-shell | Install `libgtk4-layer-shell-dev` (26.04 / Debian 13), or build from source on 24.04 |
+| Missing layer-shell | Install `libgtk4-layer-shell-dev` (Ubuntu 26.04) or `gtk4-layer-shell` (Arch); Metis needs ≥ 1.3 |
 | Maximized title controls unusable (top auto-hide bar) | Move the pointer just **below** the thin peek strip to reveal the titlebar; the absolute screen edge opens the edge bar instead |
 | Bar or popovers don't appear | Confirm a Wayland session (`echo $WAYLAND_DISPLAY`) and that `libgtk4-layer-shell` is installed |
 | Electron app (e.g. Claude Desktop) opens then immediately closes | Metis launches Electron/Chromium apps on native Wayland by default (`ELECTRON_OZONE_PLATFORM_HINT=auto`, and `CLAUDE_USE_WAYLAND=1` for Claude), which is stable; their XWayland path can quit on launch. Re-login after `./run-metis.sh --install-session` so the session env applies. To force XWayland for one app, launch it with `ELECTRON_OZONE_PLATFORM_HINT=x11` (or `CLAUDE_USE_WAYLAND=0`) |
@@ -1874,7 +1885,7 @@ changes live.
 | Metis Viewer: `cliprdr_… failed` / instant disconnect | Update Viewer (clipboard channel disabled in spawn). **Do not RDP into the same session from itself** — connect from another machine (e.g. the KVM host → guest IP) |
 | `.deb` upgrade removed Metis / left nothing installed | Use `sudo apt install ./metis-desktop_….deb` from a terminal after logging out of Metis — not Ubuntu Software / App Center. Then `sudo apt-get install -f` if needed. See [`PACKAGING.md`](PACKAGING.md) |
 | `apt upgrade` replaced Metis with a tiny “graph partitioning” package | Name collision: Ubuntu’s `metis` ≠ Metis desktop. Remove it (`sudo apt remove metis`) and install `metis-desktop_*.deb`. Fixed by renaming the package |
-| From-source install on Ubuntu/Debian/Arch | Use repo-root `./install.sh` (see [`PACKAGING.md`](PACKAGING.md)) |
+| From-source install on Ubuntu/Arch | Use repo-root `./install.sh` (or `./install.sh --pkg` for a real package; see [`PACKAGING.md`](PACKAGING.md)). Debian is not supported |
 
 Logs are written to `~/.local/state/metis/logs/` (`latest.log` points at the most
 recent run).

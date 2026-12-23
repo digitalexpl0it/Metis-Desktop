@@ -1,0 +1,12 @@
+#%PAM-1.0
+# PAM configuration for the Metis session lock screen and Metis Remote login
+# (Arch Linux). Installed to /etc/pam.d/metis; defers to Arch's standard
+# system-auth stack, so password unlock works out of the box.
+#
+# Optional biometrics / security keys (uncomment after installing packages and
+# enrolling — see docs/USER_GUIDE.md):
+#   Arch: fprintd ; pam-u2f + pamu2fcfg
+# auth      sufficient  pam_u2f.so cue origin=pam://metis
+# auth      sufficient  pam_fprintd.so
+auth      include     system-auth
+account   include     system-auth

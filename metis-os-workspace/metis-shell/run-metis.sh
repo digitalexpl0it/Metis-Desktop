@@ -527,8 +527,20 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
     # PAM service for the compositor lock screen. Without it the compositor
     # falls back to the system "login" stack; installing the dedicated service
     # keeps unlocking working consistently across distros.
-    echo "Installing PAM service to /etc/pam.d/metis …"
-    $SUDO install -Dm644 "$ASSETS_DIR/pam-metis" /etc/pam.d/metis
+    # Debian/Ubuntu stack includes common-auth; Arch has system-auth instead.
+    if [[ -e /etc/pam.d/common-auth ]]; then
+        PAM_SRC="$ASSETS_DIR/pam-metis"
+    elif [[ -e /etc/pam.d/system-auth ]]; then
+        PAM_SRC="$ASSETS_DIR/pam-metis.arch"
+    else
+        PAM_SRC=""
+        echo "WARNING: no common-auth or system-auth PAM stack — skipping /etc/pam.d/metis;" >&2
+        echo "  the lock screen falls back to the system 'login' service." >&2
+    fi
+    if [[ -n "$PAM_SRC" ]]; then
+        echo "Installing PAM service to /etc/pam.d/metis ($(basename "$PAM_SRC")) …"
+        $SUDO install -Dm644 "$PAM_SRC" /etc/pam.d/metis
+    fi
 
     echo
     if command -v metis-secretsd >/dev/null 2>&1 \
@@ -715,20 +727,19 @@ check_build_deps() {
     if [[ "$missing" -eq 1 ]]; then
         log ""
         log "Install build dependencies, then re-run:"
-        log "  sudo apt install -y libgtk-4-dev libgtk4-layer-shell-dev libgraphene-1.0-dev pkg-config"
-        log "  # or run ../../install.sh (Ubuntu 26.04+, Debian 13+, Arch)"
+        log "  ../../install.sh --deps-only   # Ubuntu 26.04+ / Arch (NixOS: nix develop)"
         log "  ./run-metis.sh --build"
         return 1
     fi
 
     local gtk_ver
     gtk_ver="$(pkg-config --modversion gtk4)"
-    if ! pkg-config --atleast-version=4.18 gtk4; then
-        log "ERROR: GTK $gtk_ver is too old; Metis needs GTK >= 4.18 (Ubuntu 26.04+, Debian 13+)."
+    if ! pkg-config --atleast-version=4.22 gtk4; then
+        log "ERROR: GTK $gtk_ver is too old; Metis needs GTK >= 4.22 (Ubuntu 26.04+, Arch, NixOS)."
         return 1
     fi
-    if ! pkg-config --atleast-version=1.0 gtk4-layer-shell-0; then
-        log "ERROR: gtk4-layer-shell $(pkg-config --modversion gtk4-layer-shell-0) is too old; Metis needs >= 1.0."
+    if ! pkg-config --atleast-version=1.3 gtk4-layer-shell-0; then
+        log "ERROR: gtk4-layer-shell $(pkg-config --modversion gtk4-layer-shell-0) is too old; Metis needs >= 1.3."
         return 1
     fi
     return 0

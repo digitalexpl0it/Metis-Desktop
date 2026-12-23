@@ -63,7 +63,7 @@ fn load_active_theme() -> ThemeTokens {
 
 fn detect_system_prefers_dark() -> bool {
     gtk::Settings::default()
-        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
         .unwrap_or(true)
 }
 
@@ -72,9 +72,15 @@ fn detect_system_prefers_dark() -> bool {
 /// live `reload-theme` — mirrors `metis-settings::theme::reapply`.
 fn sync_gtk_theme_variant(_tokens: &ThemeTokens) {
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(
-            metis_config::resolve_ui_theme(detect_system_prefers_dark()).is_dark,
-        );
+        // Only write on change: GTK notifies even for an identical value.
+        let scheme = if metis_config::resolve_ui_theme(detect_system_prefers_dark()).is_dark {
+            gtk::InterfaceColorScheme::Dark
+        } else {
+            gtk::InterfaceColorScheme::Light
+        };
+        if settings.gtk_interface_color_scheme() != scheme {
+            settings.set_gtk_interface_color_scheme(scheme);
+        }
     }
 }
 

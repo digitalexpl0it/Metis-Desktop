@@ -3,21 +3,24 @@
 | File | Target |
 |------|--------|
 | `ubuntu-26.04.sh` | Ubuntu 26.04+ (resolute and newer) — `libgtk4-layer-shell-dev` + `libclang-dev` |
-| `debian-13.sh` | Debian 13 (trixie)+ — `libgtk4-layer-shell-dev` + `libclang-dev` |
 | `arch.sh` | Arch Linux (`pacman`) |
 
 NixOS is served by the flake module (`nix/`), not by these profiles.
 
-Support floor (Debian 13 is the oldest target): GTK >= 4.18, GLib >= 2.84,
-gtk4-layer-shell >= 1.0, PipeWire >= 1.4, Rust >= 1.95 (via rustup; distro
-`rustc` packages are too old). Ubuntu 24.04 (GTK 4.14) is no longer supported.
+Support floor (Ubuntu 26.04 is the oldest target): GTK >= 4.22, GLib >= 2.88,
+gtk4-layer-shell >= 1.3, PipeWire >= 1.6, FFmpeg >= 8.0, Rust >= 1.95 (via
+rustup on Ubuntu; Arch's `rust` package is current). Debian 13 (GTK 4.18) and
+Ubuntu 24.04 are no longer supported; see
+[`docs/decisions/platform-floor.md`](../../../docs/decisions/platform-floor.md).
 
 Each file sets package arrays and `METIS_LAYER_SHELL_FROM_SOURCE`.
 All profiles install Tesseract and English language data because Extract Text is
 a standard Metis Screenshot feature rather than an optional integration.
-Debian/Ubuntu profiles also install FFmpeg -dev packages (`libav*`,
+The Ubuntu profile also installs FFmpeg -dev packages (`libav*`,
 `libswscale-dev`, `libswresample-dev`, `libva-dev`) for Metis Remote encode/decode;
-keep those lists aligned with `.github/workflows/ci.yml` and `release-deb.yml`.
+keep those lists aligned with `.github/workflows/ci.yml` and `release.yml`.
+The Arch profile mirrors `packaging/arch/PKGBUILD` `depends` (Arch packages
+ship headers, so there are no separate -dev packages).
 
 Runtime hosts (NetworkManager, UPower, BlueZ, PackageKit, PipeWire session
 audio) are listed here too — Metis must not assume a full desktop meta-package

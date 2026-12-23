@@ -1,10 +1,16 @@
 # Development setup — Metis
 
-Supported: **Ubuntu 26.04+**, **Debian 13 (trixie)+**, **Arch Linux**, and **NixOS
-26.05+** (flake). The floor is Debian 13: GTK ≥ 4.18, GLib ≥ 2.84,
-gtk4-layer-shell ≥ 1.0, PipeWire ≥ 1.4, and Rust ≥ 1.95 (install via
-[rustup](https://rustup.rs); distro `rustc` is too old). Ubuntu 24.04 (GTK 4.14)
-is no longer supported.
+Supported: **Ubuntu 26.04+**, **Arch Linux**, and **NixOS** (nixos-unstable /
+26.05+, flake). The floor is Ubuntu 26.04: GTK ≥ 4.22, GLib ≥ 2.88,
+gtk4-layer-shell ≥ 1.3, PipeWire ≥ 1.6, FFmpeg ≥ 8.0, and Rust ≥ 1.95 (install
+via [rustup](https://rustup.rs) on Ubuntu; Arch's `rust` is current). Debian and
+Ubuntu 24.04 are not supported — see
+[`decisions/platform-floor.md`](decisions/platform-floor.md).
+
+- **Arch:** `./install.sh --deps-only` installs the pacman list from
+  `scripts/deps/arch.sh`; testing in a VM: [`ARCH.md`](ARCH.md).
+- **NixOS:** `nix develop` at the repo root gives the full toolchain and
+  libraries ([`nix/README.md`](../nix/README.md)).
 
 For a one-shot bootstrap, prefer the repo-root installer:
 
@@ -52,8 +58,9 @@ compositor dmabufs. **Phase 24 E:** prefer DRM_PRIME + `scale_vaapi` /
 `scale_cuda` RGB→NV12 (zero-copy); fall back to LINEAR mmap + swscale +
 `av_hwframe_transfer_data`. Force the mmap path with `METIS_ENCODE_ZEROCOPY=0`.
 The Viewer client (`metis-decode`) uses the same FFmpeg stack for software
-H.264/HEVC decode (+ `libswscale` to RGBA). CI (`ci.yml` / `release-deb.yml`) and
-`scripts/deps/{debian-13,ubuntu-26.04}.sh` install the same -dev set. Install
+H.264/HEVC decode (+ `libswscale` to RGBA). CI (`ci.yml` / `release.yml`) and
+`scripts/deps/{ubuntu-26.04,arch}.sh` install the same -dev set. The Rust
+bindings are `ffmpeg-next` 9 (FFmpeg 8.0 on Ubuntu 26.04, 9.x on Arch/NixOS). Install
 locally:
 
 ```bash
@@ -533,7 +540,7 @@ Created later, on demand:
 |-------|-----|
 | Compositor shortcuts don't work (nested in GNOME) | GNOME grabs **Super** globally. Nested sessions default to **`METIS_MOD=alt`** — use **Alt+1**…**Alt+9**, **Alt+Shift+←/→**, etc. Click the Metis window first so it has keyboard focus. To force Super: `METIS_MOD=super ./run-metis.sh --session` after disabling conflicting GNOME shortcuts (Settings → Keyboard → Keyboard Shortcuts). |
 | Layer surfaces invisible | Confirm Wayland session + `echo $WAYLAND_DISPLAY` |
-| Missing layer-shell | Install `libgtk4-layer-shell-dev` (Ubuntu 26.04+ / Debian 13+), or `METIS_LAYER_SHELL_FROM_SOURCE=1 ./install.sh --deps-only` |
+| Missing layer-shell | Install `libgtk4-layer-shell-dev` (Ubuntu 26.04+; `gtk4-layer-shell` on Arch), or `METIS_LAYER_SHELL_FROM_SOURCE=1 ./install.sh --deps-only` |
 | Shell hangs on startup | Rebuild compositor + shell (`./run-metis.sh --build --session`) |
 | Theme not applied | Delete `~/.config/metis/themes/*.json` and restart to regenerate stock tokens (resets custom accents). Login no longer overwrites existing theme files. |
 | Settings scroll freezes on Windows/Display (26.04 / hybrid GPU) | Rebuild/reinstall `metis-settings` (2026-09-19 Cairo GSK default). Test GPU GSK with `METIS_SETTINGS_GSK_RENDERER=gl` |

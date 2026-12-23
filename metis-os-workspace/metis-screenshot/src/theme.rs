@@ -18,7 +18,7 @@ pub fn sync_gtk_theme_env() {
 
 fn prefers_dark() -> bool {
     gtk::Settings::default()
-        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
         .unwrap_or(true)
 }
 

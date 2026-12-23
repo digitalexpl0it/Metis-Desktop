@@ -54,6 +54,8 @@ METIS_APT_PACKAGES=(
   libswscale-dev
   libswresample-dev
   libva-dev
+  # GPU names in Settings → Metis Remote → Encode GPU.
+  pci.ids
   nftables
   pkexec
   polkitd

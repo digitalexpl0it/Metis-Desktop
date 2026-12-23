@@ -28,8 +28,29 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   discrete GPU on battery. Settings → Metis Remote adds an **Encode GPU**
   picker (`rudp.json` `encode_gpu`), **Probe GPUs**, and an Encode plan that
   says which GPU, codec and path the host will use, and why.
+- **Arch Linux packages.** Releases now ship
+  `metis-desktop-*-x86_64.pkg.tar.zst` next to the Ubuntu `.deb`. There is a
+  `metis-desktop-git` PKGBUILD for master, and `./install.sh --pkg` builds and
+  installs a real pacman package (or `.deb` on Ubuntu) from a clone. New guide
+  for installing on Arch and testing in a QEMU/KVM VM: `docs/ARCH.md`.
+- **NixOS: one-line install.** Import the flake's `nixosModules.default` and set
+  `programs.metis.enable = true`. The package now builds without hand-edited
+  hashes and includes the polkit agent, Screenshot, the greeter session entry
+  and VAAPI encode (`programs.metis.hardwareVideoEncode`). `flake.lock` is
+  committed, and `nix flake check` is a blocking CI check.
 
 ### Changed
+
+- **Breaking — supported platforms are now Ubuntu 26.04+, Arch Linux and
+  NixOS.** Debian 13 is no longer supported (its GTK 4.18 and FFmpeg 7.1 held
+  Metis back). Metis now needs GTK ≥ 4.22, gtk4-layer-shell ≥ 1.3,
+  PipeWire ≥ 1.6 and FFmpeg ≥ 8.0, and uses the `ffmpeg-next` 9 bindings. The
+  Debian `.deb` and `debian-13` deps profile are gone, and `install.sh` stops on
+  Debian with an explanation. CI runs on Ubuntu 26.04 (the floor) and Arch
+  (rolling). See `docs/decisions/platform-floor.md`.
+- Light/dark mode in Settings, Viewer, Screenshot, the portal and the polkit
+  agent now follows GTK's `gtk-interface-color-scheme`
+  (`gtk-application-prefer-dark-theme` is deprecated since GTK 4.20).
 
 - **Metis Remote no longer converts colour on the CPU.** The compositor
   exports frames as NV12 converted on the GPU. Intel/AMD H.264 now encodes
@@ -58,6 +79,26 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   tooltips also gained right-to-left support.
 - Dropped the unmaintained `fontdue` / `ttf-parser` font stack from the
   compositor (RUSTSEC-2026-0192).
+
+### Fixed
+
+- **Arch: lock screen and Metis Remote login failed.** `/etc/pam.d/metis`
+  pointed at Debian's `common-auth`, which Arch does not have. Arch now gets its
+  own PAM file (`system-auth`), and `run-metis.sh --install-session` picks the
+  right file for the distro.
+- **Metis did not build on current Arch.** Arch ships libdisplay-info 0.4,
+  which the old EDID bindings rejected. Smithay is updated to `907cdaa`
+  (libdisplay-info-rs 0.4 works with both 0.3 on Ubuntu and 0.4 on Arch), and
+  the compositor handles the new `SessionLockHandler::lock_destroyed` callback.
+- **Arch package was incomplete.** It did not build `metis-polkit-agent`, which
+  is required for staging, and the deps profile was missing FreeRDP.
+- **NixOS package did not build or show up at the greeter.** It had placeholder
+  smithay hashes and missing binaries, and it did not declare the `metis`
+  session. It also failed to link under nixpkgs' system-libraries policy
+  (AWS-LC, SQLite, and FreeRDP link order in `metis-rdp-host`).
+- Settings → Remote access and the Viewer now find FreeRDP and RustDesk under
+  `/run/current-system/sw/bin` on NixOS, and suggest the right install command
+  for each distro.
 
 ## [0.1.0.34] - 2026-12-20
 

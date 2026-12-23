@@ -305,4 +305,11 @@ impl SessionLockHandler for MetisState {
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         self.protocol_lock_new_surface(surface, output);
     }
+
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {
+        // Only fires for unconfirmed locks. `protocol_lock_begin` confirms (or drops)
+        // the `SessionLocker` synchronously, so no pending state exists to roll back,
+        // and a confirmed lock must stay locked when its client destroys it.
+        tracing::debug!("client destroyed an unconfirmed session lock");
+    }
 }

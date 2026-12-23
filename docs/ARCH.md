@@ -1,0 +1,151 @@
+# Metis on Arch Linux — install and VM testing
+
+This guide covers installing Metis on Arch with a real pacman package, and
+testing it in a QEMU/KVM virtual machine before you try it on real hardware.
+Platform policy: [`decisions/platform-floor.md`](decisions/platform-floor.md).
+
+## 1. Install on Arch
+
+Pick one. All three install the same `metis-desktop` pacman package to `/usr`,
+and `sudo pacman -R metis-desktop` removes it cleanly.
+
+```bash
+# A) Release asset (no compile)
+sudo pacman -U ./metis-desktop-VERSION-1-x86_64.pkg.tar.zst
+
+# B) From a clone (builds your working tree, including local changes)
+sudo pacman -S --needed git base-devel
+git clone https://github.com/digitalexpl0it/Metis.git && cd Metis
+./install.sh --pkg
+
+# C) Latest master (AUR-style -git package)
+cd Metis/metis-os-workspace/packaging/arch/metis-desktop-git && makepkg -si
+```
+
+Then enable a display manager if you don't have one yet (for example
+`sudo pacman -S gdm && sudo systemctl enable --now gdm`, or `sddm`), log out,
+and pick **Metis**.
+
+GPU video encode for Metis Remote is optional. Install the driver for your GPU:
+
+| GPU | Package |
+| --- | --- |
+| Intel (Gen 9+) | `intel-media-driver` |
+| AMD | `libva-mesa-driver` |
+| NVIDIA | `nvidia-utils` (proprietary driver; NVENC) |
+
+`hwdata` adds GPU names to **Settings → Metis Remote → Encode GPU**.
+
+## 2. Testing in a VM (QEMU/KVM + virt-manager)
+
+The Metis compositor renders with OpenGL ES through GBM/EGL. It has no software
+renderer, so **the VM needs a 3D-accelerated virtual GPU**: virtio-gpu with
+virgl. Without 3D you will get a black screen or a fall back to the greeter.
+
+### Host setup (once)
+
+```bash
+# Arch host
+sudo pacman -S --needed qemu-full virt-manager libvirt dnsmasq
+# Ubuntu host
+sudo apt install qemu-system-x86 virt-manager libvirt-daemon-system
+sudo usermod -aG libvirt "$USER"   # log out/in afterwards
+sudo systemctl enable --now libvirtd
+```
+
+### Create the VM
+
+1. Download the Arch ISO from <https://archlinux.org/download/>.
+2. In virt-manager choose **New VM → Local install media**, pick the ISO, and give
+   it **4+ vCPUs, 8 GB RAM, 40 GB disk** (building Metis inside the VM needs the
+   RAM and disk).
+3. Tick **Customize configuration before install**, then set:
+   - **Overview → Firmware:** UEFI.
+   - **Video:** Model **Virtio**, tick **3D acceleration**.
+   - **Display Spice:** Listen type **None**, tick **OpenGL**, and pick your host
+     GPU in the render-node list.
+   - **Remove the Tablet device**. Metis handles absolute pointer devices, but a
+     relative mouse (the default PS/2 / USB mouse) is closer to real hardware.
+     Keep the tablet if you prefer seamless pointer capture.
+4. Install Arch as usual (`archinstall` is fine). Choose a desktop profile with a
+   display manager (GNOME or KDE gives you a host desktop for nested testing too),
+   **PipeWire** audio, and **NetworkManager**.
+
+Command-line equivalent (no libvirt):
+
+```bash
+qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 8G \
+  -bios /usr/share/edk2/x64/OVMF.4m.fd \
+  -device virtio-vga-gl -display gtk,gl=on \
+  -device virtio-net,netdev=n0 -netdev user,id=n0,hostfwd=tcp::2222-:22 \
+  -drive file=arch.qcow2,if=virtio -cdrom archlinux-x86_64.iso
+```
+
+(On Ubuntu hosts the firmware lives at `/usr/share/OVMF/OVMF_CODE_4M.fd`.)
+
+### Check the guest GPU before installing Metis
+
+```bash
+sudo pacman -S --needed mesa-utils
+eglinfo -B | grep -E 'OpenGL ES profile (vendor|renderer)'
+# Expect: "virgl" — not "llvmpipe". llvmpipe means 3D acceleration is off.
+ls /dev/dri/   # card0 (or card1) + renderD128
+```
+
+### Install and run Metis in the guest
+
+```bash
+sudo pacman -S --needed git base-devel
+git clone https://github.com/digitalexpl0it/Metis.git && cd Metis
+./install.sh --pkg --yes
+```
+
+There are two ways to test it:
+
+- **Full session (DRM/KMS):** log out, pick **Metis** at the greeter. This
+  exercises the real path: seat, KMS, input, lock screen and PAM.
+- **Nested (winit) inside the guest's GNOME/KDE:** this is safer while iterating.
+
+  ```bash
+  cd Metis/metis-os-workspace/metis-shell
+  ./run-metis.sh --build --session
+  ```
+
+Logs: `~/.local/state/metis/logs/session-latest.log` (full DRM session) and
+`journalctl --user -b | grep -i metis`.
+
+### What a VM can't test
+
+| Area | In a virtio-gpu VM | Test on hardware |
+| --- | --- | --- |
+| Compositor, shell, Settings, theming, lock screen, PAM | ✅ | — |
+| Multi-monitor | ✅ add a second **Video Virtio** head (or `METIS_VIRTUAL_OUTPUTS=2` nested) | real hotplug, docks |
+| Metis Remote | ✅ with **software** H.264 (`libx264`) and AV1 (`libsvtav1`); VAAPI/NVENC aren't exposed through virgl | GPU encode, zero-copy, Encode GPU picker |
+| HDR / colour management, VRR, direct scanout | ❌ virtio-gpu has no HDR, VRR or overlay planes | yes |
+| Suspend / resume, backlight, battery | limited | yes |
+| Gaming (gamescope, GameMode) | limited GL performance | yes |
+
+To reach Metis Remote in the guest from the host, forward the RUDP port with
+user-mode networking (`hostfwd=udp::<port>-:<port>`), or use a bridged/NAT
+libvirt network and connect to the guest IP. Don't connect the Viewer to the
+same session from inside itself.
+
+## 3. Moving to real hardware
+
+1. Same install: `./install.sh --pkg` or the release `.pkg.tar.zst`.
+2. Install the VAAPI/NVENC driver from §1, then run
+   `metis-encode-probe gpus --force`. It prints JSON with each GPU (render
+   node, vendor, name) and which hardware encoders it supports.
+3. Keep a TTY login available (Ctrl+Alt+F3) the first time you start the DRM
+   session. **Ctrl+Alt+Backspace** ends a Metis session.
+
+## 4. Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Black screen / back to greeter in the VM | 3D acceleration is off (`eglinfo` shows llvmpipe). Enable **Virtio + 3D** and **Spice OpenGL** |
+| `makepkg` fails resolving `gtk4>=4.22` | Run `sudo pacman -Syu` first; Arch is rolling and partial upgrades are unsupported |
+| `error: rust>=1.95 not satisfied` with rustup | rustup provides `rust`; run `rustup update stable`, or `sudo pacman -S rust` |
+| Lock screen rejects your password | `/etc/pam.d/metis` must `include system-auth` (shipped by the package; `pacman -Qkk metis-desktop` shows edits) |
+| No GPU names in the Encode GPU picker | `sudo pacman -S hwdata` |
+| Mixed `/usr/local` and `/usr` installs | Remove the from-source copy (`sudo rm /usr/local/bin/metis-*` plus `/usr/local/share/wayland-sessions/metis.desktop`) and keep the package |

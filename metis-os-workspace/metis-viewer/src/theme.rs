@@ -21,7 +21,7 @@ thread_local! {
 
 fn prefers_dark() -> bool {
     gtk::Settings::default()
-        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
         .unwrap_or(true)
 }
 
@@ -71,7 +71,16 @@ pub fn reapply() {
     tracing::info!(theme = %name, "applying Metis Viewer theme");
 
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(dark);
+        // Only write on change: GTK notifies even for an identical value, and
+        // the notify handler below calls back into reapply.
+        let scheme = if dark {
+            gtk::InterfaceColorScheme::Dark
+        } else {
+            gtk::InterfaceColorScheme::Light
+        };
+        if settings.gtk_interface_color_scheme() != scheme {
+            settings.set_gtk_interface_color_scheme(scheme);
+        }
         settings.set_gtk_theme_name(Some(if dark { "Adwaita-dark" } else { "Adwaita" }));
     }
 
@@ -113,7 +122,7 @@ fn watch_appearance() {
     // System light/dark flips via GTK settings — no disk poll on a timer
     // (that used to hitch the UI while typing in entries).
     if let Some(settings) = gtk::Settings::default() {
-        settings.connect_gtk_application_prefer_dark_theme_notify(|_| {
+        settings.connect_gtk_interface_color_scheme_notify(|_| {
             glib::timeout_add_local_once(Duration::from_millis(120), reapply);
         });
     }

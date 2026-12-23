@@ -17,7 +17,7 @@ product push) — see Phase 20 below.
 genie hit-test, ambient tint) **A–D landed** 2026-10-21 — see Phase 21 below.
 **Phase 22** (Secrets identity + dock interop — vault rewrap/Prompt, wlr
 foreign-toplevel management, SSH agent) **§A–C complete 2026-10-21** — see
-Phase 22 below.
+Phase 22 below
 **Phase 23** (Security hardening + RUDP host isolation — icon confused-deputy,
 unlock-on-auth default off, about PATH scan, out-of-process Quinn host, fuzz,
 state.rs carve) **§A–F complete 2026-10-22** — see Phase 23 below.
@@ -120,6 +120,30 @@ Movie / Everyday + mic allow/deny/lock / Sound mute); agent prep 2026-11-14
 installed session + audio/protocol smoke. Webcam / AEC deferred. Colour **M2**
 still blocked on the wayland-rs#949 fix (#996 closed; fix PR #1003 opened
 2026-12-20). Metis file manager **on hold**.
+
+### Platform floor — Ubuntu 26.04 / Arch / NixOS (landed 2026-12-22)
+
+Decision: [`docs/decisions/platform-floor.md`](../docs/decisions/platform-floor.md).
+
+- [x] **Drop Debian 13.** Floor raised to GTK 4.22 (`v4_22`), gtk4-layer-shell
+      1.3 (`v1_3`), PipeWire 1.6 and FFmpeg 8.0, with `ffmpeg-next` 9. Removed
+      the `gtk-application-prefer-dark-theme` usages in favour of
+      `gtk-interface-color-scheme`.
+- [x] **CI** — `quality` job in `ubuntu:26.04` with `pkg-config` floor checks;
+      `arch` job (clippy + tests on rolling); `nix flake check` is blocking;
+      `scripts/check-arch-pkgbuilds.sh` keeps the PKGBUILDs in sync.
+- [x] **Release** — `release.yml` (renamed from `release-deb.yml`): Ubuntu
+      `.deb` plus Arch `.pkg.tar.zst` with a `pacman -U` smoke test.
+- [x] **Arch** — PKGBUILD fixes (polkit agent, `PAM_FLAVOR=arch`,
+      `git ls-files` local staging), `metis-desktop-git`, `./install.sh --pkg`,
+      and the VM guide [`docs/ARCH.md`](../docs/ARCH.md).
+- [x] **NixOS** — `allowBuiltinFetchGit`, `providedSessions`, wrapped GTK apps,
+      store-path rewrites, `nixosModules.default` with a package default,
+      `hardwareVideoEncode`, `module-eval` flake check, committed `flake.lock`.
+- [ ] **AUR upload** — publish `metis-desktop` / `metis-desktop-git` (needs a
+      maintainer AUR account; steps in `docs/PACKAGING.md`).
+- [ ] **Arch hardware pass** — after VM testing: DRM session, VAAPI/NVENC
+      encode, HDR, suspend/resume on real Arch hardware.
 
 ### Product backlog — Themes, icons, default apps (2026-10-18)
 
@@ -2040,7 +2064,8 @@ big-bang `state.rs` rewrite; Sober/Flatpak app bugs unrelated to Metis portals.
 
 - [x] **`.github/workflows/ci.yml`** — on every PR + push to `main`/`master`:
       `cargo fmt --check`, `clippy --workspace --all-targets -- -D warnings`,
-      `cargo test --workspace`, `cargo deny check` (Debian 13 container — the support floor)
+      `cargo test --workspace`, `cargo deny check` (Ubuntu 26.04 container — the support
+      floor since 2026-12-22; Arch job runs clippy + tests on rolling)
 - [x] **Fold advisory gate into CI** — `cargo deny` on every PR; remove path-filtered
       `audit.yml` so advisories are not skipped when Rust paths are untouched
 

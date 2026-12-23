@@ -46,6 +46,7 @@ pub mod steam_paths;
 pub mod steam_presets;
 pub mod steam_vdf;
 pub mod steam_wrapper;
+pub mod system_bin;
 pub mod theme;
 pub mod updates;
 pub mod viewer;
@@ -627,6 +628,7 @@ pub use steam_presets::{
     steam_fix_preset, suggested_steam_fix_preset,
 };
 pub use steam_wrapper::{render_steam_wrappers, target_flavors, wrapper_launch_option};
+pub use system_bin::{SYSTEM_BIN_DIRS, find_system_binary};
 pub use theme::{SemanticColors, ThemeMode, ThemeTokens};
 pub use updates::{
     UpdateSources, UpdatesConfig, load_updates_config, sanitize_updates_config,

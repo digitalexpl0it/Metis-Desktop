@@ -1,46 +1,51 @@
 //! Resolve and spawn FreeRDP without a shell.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use metis_config::ViewerRdpOptions;
 use zeroize::Zeroize;
 
-/// Preferred FreeRDP clients under `/usr/bin` only (no `PATH`, no `sh -c`).
+/// Preferred FreeRDP clients in system bin dirs only (no `PATH`, no `sh -c`).
 const CANDIDATES: &[&str] = &["wlfreerdp3", "wlfreerdp", "xfreerdp3", "xfreerdp"];
 
 /// How long to watch for immediate FreeRDP exit (auth/connect failures).
 pub const EARLY_FAILURE_WINDOW: Duration = Duration::from_secs(2);
 
+fn os_release_id() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("ID="))
+                .map(|id| id.trim_matches('"').to_string())
+        })
+        .unwrap_or_default()
+}
+
 pub fn freerdp_install_hint() -> String {
-    "sudo apt install freerdp3-wayland".into()
+    match os_release_id().as_str() {
+        "arch" => "sudo pacman -S freerdp",
+        "nixos" => "add pkgs.freerdp to environment.systemPackages",
+        _ => "sudo apt install freerdp3-wayland",
+    }
+    .into()
 }
 
 pub fn freerdp_install_hint_full() -> String {
-    "FreeRDP is not installed. On Ubuntu: sudo apt install freerdp3-wayland \
-     (or freerdp2-x11)."
-        .into()
+    format!(
+        "FreeRDP is not installed. Install it with: {}",
+        freerdp_install_hint()
+    )
 }
 
 /// Absolute path to the first available FreeRDP binary, if any.
 pub fn resolve_freerdp() -> Option<PathBuf> {
-    for name in CANDIDATES {
-        let path = Path::new("/usr/bin").join(name);
-        if is_executable(&path) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match path.metadata() {
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o111 != 0,
-        _ => false,
-    }
+    CANDIDATES
+        .iter()
+        .find_map(|name| metis_config::find_system_binary(name))
 }
 
 #[derive(Debug, Clone)]

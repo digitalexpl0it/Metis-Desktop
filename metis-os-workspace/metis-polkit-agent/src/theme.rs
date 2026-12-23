@@ -17,7 +17,14 @@ pub fn install() {
     provider.load_from_string(&stylesheet(&resolved.tokens));
 
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(resolved.is_dark);
+        let scheme = if resolved.is_dark {
+            gtk::InterfaceColorScheme::Dark
+        } else {
+            gtk::InterfaceColorScheme::Light
+        };
+        if settings.gtk_interface_color_scheme() != scheme {
+            settings.set_gtk_interface_color_scheme(scheme);
+        }
         if let Some(gtk_theme) = metis_config::appearance_gtk_theme_env(if resolved.is_dark {
             ThemeMode::Dark
         } else {
@@ -32,7 +39,7 @@ pub fn install() {
 
 fn prefers_dark() -> bool {
     gtk::Settings::default()
-        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
         .unwrap_or(true)
 }
 

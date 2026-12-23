@@ -4,7 +4,7 @@
 //! Flatpak RustDesk install and starts/stops it argv-only — no shell, no
 //! credential plumbing (RustDesk manages its own ID/password).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use metis_config::{RemoteBackend, load_remote_config, save_remote_config};
@@ -32,21 +32,10 @@ impl Install {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match path.metadata() {
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o111 != 0,
-        _ => false,
-    }
-}
-
 /// Detect system binary or Flatpak app (argv-only probes).
 pub fn detect() -> Install {
-    for dir in ["/usr/bin", "/usr/local/bin"] {
-        let path = Path::new(dir).join("rustdesk");
-        if is_executable(&path) {
-            return Install::Path(path);
-        }
+    if let Some(path) = metis_config::find_system_binary("rustdesk") {
+        return Install::Path(path);
     }
     if flatpak_has(FLATPAK_ID) {
         return Install::Flatpak;

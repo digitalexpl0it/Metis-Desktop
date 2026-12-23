@@ -316,18 +316,9 @@ pub fn viewer_launch_warnings(snap: &RemoteSnapshot) -> Vec<String> {
 
 fn freerdp_installed() -> bool {
     const CANDIDATES: &[&str] = &["wlfreerdp3", "wlfreerdp", "xfreerdp3", "xfreerdp"];
-    CANDIDATES.iter().any(|name| {
-        let path = std::path::Path::new("/usr/bin").join(name);
-        is_executable(&path)
-    })
-}
-
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match path.metadata() {
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o111 != 0,
-        _ => false,
-    }
+    CANDIDATES
+        .iter()
+        .any(|name| metis_config::find_system_binary(name).is_some())
 }
 
 const RUSTDESK_FLATPAK_ID: &str = "com.rustdesk.RustDesk";
@@ -355,11 +346,8 @@ impl RustDeskInstall {
 
 /// Detect a system or Flatpak RustDesk install (no apt orchestration).
 pub fn detect_rustdesk() -> RustDeskInstall {
-    for dir in ["/usr/bin", "/usr/local/bin"] {
-        let path = std::path::Path::new(dir).join("rustdesk");
-        if is_executable(&path) {
-            return RustDeskInstall::Path(path);
-        }
+    if let Some(path) = metis_config::find_system_binary("rustdesk") {
+        return RustDeskInstall::Path(path);
     }
     if flatpak_has_app(RUSTDESK_FLATPAK_ID) {
         return RustDeskInstall::Flatpak;

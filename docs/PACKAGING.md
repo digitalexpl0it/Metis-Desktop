@@ -1,33 +1,29 @@
 # Packaging Metis
 
-Metis ships as **per-suite** packages. The Debian package name is always
-**`metis-desktop`** — never bare `metis` (Ubuntu universe already has an unrelated
-graph-partitioning package named `metis` at 5.1.x; `apt upgrade` would replace
-the desktop).
+Metis supports **Ubuntu 26.04+**, **Arch Linux** and **NixOS** (nixos-unstable /
+26.05+). Each has a first-class package managed by the system package manager.
+Debian is not supported (GTK 4.18 / FFmpeg 7.1 are below the floor) — see
+[`decisions/platform-floor.md`](decisions/platform-floor.md).
+
+The package name is always **`metis-desktop`** — never bare `metis` (Ubuntu
+universe already has an unrelated graph-partitioning package named `metis` at
+5.1.x; `apt upgrade` would replace the desktop).
 
 | Audience | Path |
 |----------|------|
-| Ubuntu / Debian users | `.deb` from [GitHub Releases](https://github.com/digitalexpl0it/Metis/releases) |
-| **Arch / AUR-minded users** | In-tree [`packaging/arch/PKGBUILD`](../metis-os-workspace/packaging/arch/PKGBUILD) (`makepkg -si`) — same recipe used for AUR |
-| **NixOS / flake users** | [`flake.nix`](../flake.nix) + [`nix/README.md`](../nix/README.md) (`programs.metis`) |
-| From source (any supported distro) | [`./install.sh`](../install.sh) at the repo root |
+| Ubuntu 26.04+ | `.deb` from [GitHub Releases](https://github.com/digitalexpl0it/Metis/releases), or `./install.sh --pkg` |
+| Arch | `.pkg.tar.zst` from [GitHub Releases](https://github.com/digitalexpl0it/Metis/releases), `./install.sh --pkg`, or the AUR-style [`PKGBUILD`](../metis-os-workspace/packaging/arch/PKGBUILD) / [`metis-desktop-git`](../metis-os-workspace/packaging/arch/metis-desktop-git/PKGBUILD) |
+| NixOS | [`flake.nix`](../flake.nix) `nixosModules.default` + `programs.metis.enable = true` ([`nix/README.md`](../nix/README.md)) |
+| Developers (Ubuntu / Arch) | [`./install.sh`](../install.sh) → `/usr/local` |
 | Try without leaving your DE | Nested winit session — [User Guide §1](USER_GUIDE.md#1-launching-metis) |
+| Test on Arch in a VM | [`ARCH.md`](ARCH.md) |
 
-Arch and NixOS users are historically early adopters of experimental Rust/Wayland
-compositors; keeping PKGBUILD + flake in-tree is intentional so discovery is
-one command, not a forum paste.
-## Install from a `.deb`
+## Install from a `.deb` (Ubuntu 26.04+)
 
-Pick the artifact that matches your OS:
-
-| File suffix | Target |
-|-------------|--------|
-| `…amd64.ubuntu26.04.deb` | Ubuntu 26.04+ |
-| `…amd64.debian13.deb` | Debian 13 (trixie)+ |
-
-Ubuntu 24.04 is no longer supported: Metis needs GTK ≥ 4.18 and gtk4-layer-shell
-≥ 1.0 (noble ships GTK 4.14). The debs declare `libgtk-4-1 (>= 4.18)` so apt
-refuses to install on older systems.
+Ubuntu 24.04 and Debian are not supported: Metis needs GTK ≥ 4.22,
+gtk4-layer-shell ≥ 1.3, PipeWire ≥ 1.6 and FFmpeg ≥ 8.0. The deb declares
+`libgtk-4-1 (>= 4.22)`, `libgtk4-layer-shell0 (>= 1.3)` and `ffmpeg (>= 7:8.0)`
+so apt refuses to install on older systems.
 
 ```bash
 # Ubuntu 26.04: enable universe if apt reports libseat1 / kitty / layer-shell missing
@@ -55,7 +51,7 @@ If `apt upgrade` already swapped you onto Ubuntu’s math `metis`:
 
 ```bash
 sudo apt remove metis
-sudo apt install ./metis-desktop_*.ubuntu26.04.deb   # or matching suite
+sudo apt install ./metis-desktop_*.ubuntu26.04.deb
 ```
 
 Do **not** mix a `/usr` package install with `./install.sh` / `--install-session`
@@ -71,7 +67,7 @@ daemons, …) must appear in `Depends` / `Recommends` / `Suggests` (and in
 
 | Field | Role |
 |-------|------|
-| **Depends** | Required for a usable Metis session **and** first-class shell/Settings surfaces that are empty or wrong without the host (GTK ≥ 4.18, layer-shell, seat, DRM, **PipeWire session audio** (`pipewire` / `pipewire-pulse` / `wireplumber`), **`libpulse0` + `pulseaudio-utils`** (`pactl`), **`libopus0`**, **`libasound2`** (Viewer cpal), kitty, portals, polkit, **NetworkManager**, OCR/FFmpeg, …) |
+| **Depends** | Required for a usable Metis session **and** first-class shell/Settings surfaces that are empty or wrong without the host (GTK ≥ 4.22, layer-shell ≥ 1.3, seat, DRM, **PipeWire session audio** (`pipewire` / `pipewire-pulse` / `wireplumber`), **`libpulse0` + `pulseaudio-utils`** (`pactl`), **`libopus0`**, **`libasound2`** (Viewer cpal), kitty, portals, polkit, **NetworkManager**, OCR/FFmpeg, …) |
 | **Bundled** | Nothing by default; `BUNDLE_GTK4_LAYER_SHELL=1` is a fallback for build images without `libgtk4-layer-shell-dev` |
 | **Recommends** | Installed by default with apt: portal helpers, volumes, **nftables**, **UPower**, **BlueZ**, **PackageKit** (`pkcon`), OpenVPN NM plugin, **openssh-client** (session `ssh-agent` / vault SSH keys), **Fcitx5** (+ GTK/Qt frontends + config tool) for Wayland IME, **VAAPI drivers** (Metis Remote hardware encode) and **`pci.ids`** (GPU names in the encode GPU picker; Arch `hwdata` optdepend) |
 | **Suggests** | Optional / heavy: gnome-keyring (alternate Secret Service; Metis ships `metis-secretsd`), GRD, FreeRDP client, GameMode, Flatpak, fwupd, printers, biometrics, `wireguard-tools`, IBus, Fcitx5 language engines (`fcitx5-chinese-addons`, `fcitx5-mozc`, …) |
@@ -88,10 +84,12 @@ cd Metis
 ./install.sh                  # confirm packages, then --install-session
 ./install.sh --yes            # noninteractive
 ./install.sh --deps-only      # packages + Rust + layer-shell only
-./install.sh --with-remote    # also GRD + FreeRDP packages
+./install.sh --with-remote    # also gnome-remote-desktop (GRD backend)
+./install.sh --pkg            # build a .deb (Ubuntu) / pacman package (Arch) and install it
 ```
 
-Supported: **Ubuntu 26.04+**, **Debian 13+**, **Arch Linux** (NixOS uses the flake). Dep lists live in
+Supported: **Ubuntu 26.04+** and **Arch Linux** (NixOS uses the flake; Debian
+stops with an explanation). Dep lists live in
 [`metis-os-workspace/scripts/deps/`](../metis-os-workspace/scripts/deps/).
 Build deps include **`libclang-dev`** (bindgen for PipeWire/`libspa-sys`). Rust
 ≥ 1.95 is required; the installer uses rustup (distro `rustc` packages are too
@@ -100,53 +98,91 @@ old) and runs `rustup update` when an older toolchain is found. With
 [`scripts/fetch-gtk4-layer-shell.sh`](../metis-os-workspace/scripts/fetch-gtk4-layer-shell.sh)
 (tarball with retries) and built into `/usr/local`.
 
-This installs to **`/usr/local`** via `run-metis.sh --install-session`. Prefer the
-`.deb` for production machines.
+Without `--pkg` this installs to **`/usr/local`** via
+`run-metis.sh --install-session` — fast to iterate on, but not tracked by the
+package manager. With `--pkg` the working tree (including uncommitted changes)
+is built into a real package: on Ubuntu via `scripts/package-deb.sh` then
+`apt install ./dist/….deb`; on Arch via `makepkg -si` with `METIS_LOCAL_SRC`.
+The package version comes from the workspace `Cargo.toml` (`0.1.N` → `0.1.0.N`).
+Do not keep both a `/usr/local` and a `/usr` install.
 
-## Arch (`makepkg` / AUR)
+## Arch (pacman package / AUR)
 
-Package name: **`metis-desktop`**. The PKGBUILD is written for AUR-style tag
-sources and local checkouts:
+Package name: **`metis-desktop`** (release) and **`metis-desktop-git`** (master).
+Both PKGBUILDs install to `/usr`, depend on `gtk4>=4.22`, `gtk4-layer-shell>=1.3`,
+`pipewire>=1.6`, `ffmpeg>=2:8.0`, and stage files with the shared
+`scripts/stage-fhs.sh` (`PAM_FLAVOR=arch` → `/etc/pam.d/metis` using
+`system-auth`, marked `backup=`).
 
 ```bash
+# Release asset (no compile):
+sudo pacman -U ./metis-desktop-VERSION-1-x86_64.pkg.tar.zst
+
+# From a clone — what ./install.sh --pkg runs:
 cd metis-os-workspace/packaging/arch
-# From a release tag (default source=):
-makepkg -si
-# Or from a local clone of this repo:
 METIS_LOCAL_SRC=/path/to/Metis makepkg -si
+
+# From the GitHub release tag (AUR-style):
+cd metis-os-workspace/packaging/arch && makepkg -si
+
+# Latest master from git:
+cd metis-os-workspace/packaging/arch/metis-desktop-git && makepkg -si
 ```
 
-Publishing to the [AUR](https://aur.archlinux.org/) is a maintainer step (upload
-this PKGBUILD / `.SRCINFO`). Keep `pkgver` in sync with GitHub tags. Until a
-package is listed on the AUR, point Arch users at this path in the README.
+`METIS_LOCAL_SRC` copies only tracked + untracked-not-ignored files
+(`git ls-files`), so multi-GB `target/` / cache dirs are never staged.
+GPU encode for Metis Remote: install `intel-media-driver` (Intel),
+`libva-mesa-driver` (AMD) or `nvidia-utils` (NVIDIA) — listed as optdepends.
+
+The two PKGBUILDs are standalone files (AUR requirement); CI runs
+[`scripts/check-arch-pkgbuilds.sh`](../metis-os-workspace/scripts/check-arch-pkgbuilds.sh)
+so their `depends` / `optdepends` / `makedepends` / binary lists cannot drift.
+
+### Publishing to the AUR (maintainer)
+
+```bash
+git clone ssh://aur@aur.archlinux.org/metis-desktop.git aur-metis-desktop
+cp metis-os-workspace/packaging/arch/PKGBUILD aur-metis-desktop/
+cd aur-metis-desktop
+updpkgsums                      # replace sha256sums=('SKIP') with the tag tarball hash
+makepkg --printsrcinfo > .SRCINFO
+makepkg -s                      # sanity build
+namcap PKGBUILD *.pkg.tar.zst
+git add PKGBUILD .SRCINFO && git commit -m "Update to VERSION" && git push
+```
+
+Same for `metis-desktop-git` (no `updpkgsums`; `pkgver()` comes from git). Keep
+`pkgver` in the in-tree PKGBUILD aligned with the GitHub tag.
 
 ## NixOS (flake)
 
-See [`nix/README.md`](../nix/README.md). Enable `programs.metis` and set
-`programs.metis.package` to the flake package:
+See [`nix/README.md`](../nix/README.md):
 
 ```nix
 inputs.metis.url = "github:digitalexpl0it/Metis";
-# …
-programs.metis.enable = true;
-programs.metis.package = inputs.metis.packages.${pkgs.system}.metis-desktop;
+inputs.metis.inputs.nixpkgs.follows = "nixpkgs";
+# nixosSystem modules:
+metis.nixosModules.default
+{ programs.metis.enable = true; }
 ```
 
-One-shot: `nix build github:digitalexpl0it/Metis#metis-desktop`.
+The module defaults `programs.metis.package` to the flake build and wires the
+session, portal, polkit, PAM (`security.pam.services.metis`), PipeWire and
+VAAPI (`programs.metis.hardwareVideoEncode`). One-shot:
+`nix build github:digitalexpl0it/Metis#metis-desktop`.
 
 ## Build a `.deb` locally
 
 ```bash
 cd metis-os-workspace
-VERSION=0.1.0.12 DISTRO_SUITE=ubuntu26.04 ./scripts/package-deb.sh
-VERSION=0.1.0.12 DISTRO_SUITE=debian13 ./scripts/package-deb.sh
+VERSION=0.1.0.12 ./scripts/package-deb.sh          # DISTRO_SUITE=ubuntu26.04
 # → dist/metis-desktop_${VERSION}-1_amd64.${DISTRO_SUITE}.deb
 ```
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `VERSION` | *(required)* | Package / GitHub version (e.g. `0.1.0.13`) |
-| `DISTRO_SUITE` | `debian13` | `ubuntu26.04` \| `debian13` |
+| `DISTRO_SUITE` | `ubuntu26.04` | `ubuntu26.04` (only supported suite) |
 | `UBUNTU_SUITE` | — | Legacy (`26.04` → `ubuntu26.04`) |
 | `BUNDLE_GTK4_LAYER_SHELL` | `0` | `1` bundles the .so into the deb |
 | `SKIP_BUILD` | `0` | `1` = stage existing `target/release` only |
@@ -178,18 +214,23 @@ Before a release build, sync (also done automatically by `package-deb.sh`):
 Current workspace crate version is `0.1.34` (product / GitHub `0.1.0.34`).
 
 Shared FHS staging: [`scripts/stage-fhs.sh`](../metis-os-workspace/scripts/stage-fhs.sh)
-(used by deb, Arch PKGBUILD, and aligned with Nix `postInstall`).
+(used by the deb, both Arch PKGBUILDs, and the Nix `postInstall`). `PAM_FLAVOR`
+selects `/etc/pam.d/metis`: `debian` (Ubuntu `common-*`, default), `arch`
+(`system-auth`), `none` (NixOS builds PAM from `security.pam.services`).
 
 ## GitHub Actions
 
-Workflow: [`.github/workflows/release-deb.yml`](../.github/workflows/release-deb.yml)
+Release: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
+Tag `v*` builds the **ubuntu26.04** `.deb` (in `ubuntu:26.04`) and the Arch
+**`.pkg.tar.zst`** (makepkg in `archlinux:latest`, then a `pacman -U` smoke
+test) and attaches both to the GitHub Release.
 
-Tag `v*` builds **ubuntu26.04** (in an `ubuntu:26.04` container) and **debian13**
-(in a `debian:trixie` container) artifacts and attaches them to the GitHub
-Release. [`ci.yml`](../.github/workflows/ci.yml) runs fmt, clippy, tests, and
-`cargo deny` on Debian 13, the oldest supported platform.
+[`ci.yml`](../.github/workflows/ci.yml): fmt, clippy, tests and `cargo deny` on
+Ubuntu 26.04 (the floor, with `pkg-config` version checks), plus clippy + tests
+on Arch (newest GTK / FFmpeg).
 
-Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml).
+Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
+`nix flake check` builds the package and evaluates the module (blocking).
 
 ## What the package installs
 
@@ -204,11 +245,11 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml).
 | `/usr/share/metis/{wallpapers,widgets,locale}` | Assets / i18n |
 | `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) |
 | `/usr/bin/metis-polkit-agent` / `/usr/libexec/metis-polkit-agent` | Metis PolicyKit auth agent (session password dialogs) |
-| `/etc/pam.d/metis` | Lock-screen PAM |
+| `/etc/pam.d/metis` | Lock-screen / Metis Remote PAM (`pam-metis` on Ubuntu, `pam-metis.arch` on Arch; NixOS generates it) |
 
 ## Explicit non-goals (for now)
 
 - Fedora/COPR RPM
 - Flatpak/AppImage for the compositor
-- One `.deb` for all Debian-family suites
+- Debian (any release) and other Debian derivatives below Ubuntu 26.04
 - Official Arch `[extra]` or nixpkgs upstream

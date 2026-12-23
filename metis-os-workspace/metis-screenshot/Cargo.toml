@@ -11,11 +11,11 @@ name = "metis-screenshot"
 path = "src/main.rs"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
 glib = "0.22"
 gio = "0.22"
 gdk-pixbuf = "0.22"
-gtk4-layer-shell = "0.8"
+gtk4-layer-shell = { version = "0.8", features = ["v1_3"] }
 metis-config = { workspace = true }
 metis-i18n = { workspace = true }
 metis-capture = { workspace = true }

@@ -1,18 +1,21 @@
 //! Link FreeRDP shadow server and compile the Metis portal-frame subsystem.
 
+const NATIVE_LIBS: [(&str, &str); 3] = [
+    ("freerdp-shadow3", "freerdp3-dev"),
+    ("freerdp3", "freerdp3-dev"),
+    ("winpr3", "libwinpr3-dev"),
+];
+
+fn probe(name: &str, hint: &str, emit_link_flags: bool) -> pkg_config::Library {
+    pkg_config::Config::new()
+        .atleast_version("3.0")
+        .cargo_metadata(emit_link_flags)
+        .probe(name)
+        .unwrap_or_else(|err| panic!("{name}.pc missing — install {hint}: {err}"))
+}
+
 fn main() {
-    let freerdp = pkg_config::Config::new()
-        .atleast_version("3.0")
-        .probe("freerdp-shadow3")
-        .expect("freerdp-shadow3.pc missing — install freerdp3-dev");
-    let _ = pkg_config::Config::new()
-        .atleast_version("3.0")
-        .probe("freerdp3")
-        .expect("freerdp3.pc missing — install freerdp3-dev");
-    let _ = pkg_config::Config::new()
-        .atleast_version("3.0")
-        .probe("winpr3")
-        .expect("winpr3.pc missing — install libwinpr3-dev");
+    let freerdp = probe(NATIVE_LIBS[0].0, NATIVE_LIBS[0].1, false);
 
     let mut build = cc::Build::new();
     build.file("c/metis_shadow.c");
@@ -26,6 +29,13 @@ fn main() {
     build.flag_if_supported("-Wno-unused-parameter");
     build.flag_if_supported("-Wno-deprecated-declarations");
     build.compile("metis_shadow");
+
+    // Link flags must follow the static archive that needs them: single-pass
+    // linkers with --as-needed (e.g. the Nix cc-wrapper) drop libraries listed
+    // before their first user.
+    for (name, hint) in NATIVE_LIBS {
+        probe(name, hint, true);
+    }
 
     println!("cargo:rerun-if-changed=c/metis_shadow.c");
     println!("cargo:rerun-if-changed=c/metis_shadow.h");

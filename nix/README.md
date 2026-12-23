@@ -1,59 +1,116 @@
 # Metis on NixOS
 
-Arch and NixOS users are often the earliest adopters of experimental
-Rust/Wayland compositors. Metis ships a **flake** and a **NixOS module** so you
-can try or install without inventing packaging.
+Metis ships a **flake** with the `metis-desktop` package, an overlay, and a
+**NixOS module**. Installing is one import and one option. The target is
+**nixos-unstable** (NixOS 26.05+); see
+[`docs/decisions/platform-floor.md`](../docs/decisions/platform-floor.md).
 
-## Quick try (no system rebuild)
-
-```bash
-nix build github:digitalexpl0it/Metis#metis-desktop
-nix develop github:digitalexpl0it/Metis   # rustc / cargo / pkg-config shell
-```
-
-Prefer a nested session first (safe — does not take over your login):
-
-```bash
-# after a local clone + nix develop / cargo build, or from the store path:
-cd metis-os-workspace/metis-shell
-./run-metis.sh --session
-```
-
-See the [User Guide](../docs/USER_GUIDE.md#1-launching-metis) for nested vs DRM.
-
-## NixOS module (greeter session)
+## Install (NixOS module, greeter session)
 
 In your system flake:
 
 ```nix
 {
-  inputs.metis.url = "github:digitalexpl0it/Metis";
-  # …
-  outputs = { self, nixpkgs, metis, … }: {
-    nixosConfigurations.hostname = nixpkgs.lib.nixosSystem {
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    metis.url = "github:digitalexpl0it/Metis";
+    metis.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, metis, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
       modules = [
-        metis.nixosModules.metis
-        {
-          programs.metis.enable = true;
-          programs.metis.package = metis.packages.${pkgs.system}.metis-desktop;
-        }
+        ./configuration.nix
+        metis.nixosModules.default
+        { programs.metis.enable = true; }
       ];
     };
   };
 }
 ```
 
-Then `nixos-rebuild switch`, log out, and pick **Metis** at the greeter.
+Then run `sudo nixos-rebuild switch --flake .#myhost`, log out, and pick
+**Metis** at the greeter (GDM, SDDM, greetd, …).
+
+`nixosModules.default` sets `programs.metis.package` to the flake's own build.
+The module enables:
+
+- the greeter session entry (`services.displayManager.sessionPackages`)
+- the Metis xdg-desktop-portal backend plus `xdg-desktop-portal-gtk`
+- PolicyKit
+- a `metis` PAM service, used by the lock screen and Metis Remote login
+- PipeWire with ALSA and Pulse
+- UPower, Bluetooth, dconf and the default fonts
+- `hwdata`, for GPU names in the Metis Remote encode picker
+
+Everything except the package, session, portal and PAM is `mkDefault`, so your
+own config wins.
+
+NetworkManager is **not** forced, because it would clash with
+`networking.wireless`. Enable `networking.networkmanager.enable = true` if you
+want Settings → Network.
+
+### Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `programs.metis.enable` | `false` | Install Metis and wire the session |
+| `programs.metis.package` | flake build | Override the package (e.g. a local checkout) |
+| `programs.metis.hardwareVideoEncode` | `true` on x86_64 | Add `intel-media-driver` for Intel VAAPI encode in Metis Remote |
+
+AMD VAAPI comes with Mesa. NVIDIA NVENC needs `hardware.nvidia` configured as
+usual; the nixpkgs FFmpeg is built with NVENC, VAAPI and Vulkan.
+
+### Without the flake module
+
+Import [`module.nix`](module.nix) directly and set the package yourself:
+
+```nix
+{ pkgs, ... }:
+let metis = builtins.getFlake "github:digitalexpl0it/Metis";
+in {
+  imports = [ "${metis}/nix/module.nix" ];
+  programs.metis.enable = true;
+  programs.metis.package = metis.packages.${pkgs.stdenv.hostPlatform.system}.metis-desktop;
+}
+```
+
+## Quick try (no system rebuild)
+
+```bash
+nix build github:digitalexpl0it/Metis#metis-desktop
+nix develop github:digitalexpl0it/Metis   # rustc / cargo / clippy / cargo-deny shell
+```
+
+Prefer a nested session first. It is safe and does not take over your login:
+
+```bash
+git clone https://github.com/digitalexpl0it/Metis && cd Metis
+nix develop
+cd metis-os-workspace/metis-shell && ./run-metis.sh --session
+```
+
+See the [User Guide](../docs/USER_GUIDE.md#1-launching-metis) for nested vs DRM.
 
 ## Packaging notes
 
-- Package definition: [`metis-desktop.nix`](metis-desktop.nix)
-- Module: [`module.nix`](module.nix)
-- Flake entry: [`../flake.nix`](../flake.nix)
+- Package: [`metis-desktop.nix`](metis-desktop.nix). It reads the version and
+  MSRV from the workspace `Cargo.toml`, and asserts GTK ≥ 4.22,
+  gtk4-layer-shell ≥ 1.3 and FFmpeg ≥ 8.0.
+- Git dependencies (smithay) are fetched with
+  `cargoLock.allowBuiltinFetchGit`. Bumping the smithay rev needs no hash edits.
+- The FHS layout comes from the same `scripts/stage-fhs.sh` used by the `.deb`
+  and the Arch package. The install is relocated into `$out`, and the session,
+  portal, D-Bus and polkit paths are rewritten to store paths.
+- GTK apps are wrapped with `wrapGAppsHook4`. The compositor, polkit agent and
+  `metis-remote` stay unwrapped on purpose: they are matched by `/proc` exe
+  name, and `metis-remote` is the pkexec target.
+- Module: [`module.nix`](module.nix). Flake: [`../flake.nix`](../flake.nix).
+  `nix flake check` builds the package and evaluates a minimal NixOS system
+  with the module.
 - CI: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml)
+  (blocking).
 
-First-time package build needs a valid smithay `cargoLock.outputHashes` entry in
-`metis-desktop.nix` (run `nix build .#metis-desktop` and paste the `got:` hash
-when the lock drifts).
-
-Broader packaging matrix (deb, Arch PKGBUILD, AUR): [`docs/PACKAGING.md`](../docs/PACKAGING.md).
+Broader packaging matrix (Ubuntu `.deb`, Arch PKGBUILD / AUR):
+[`docs/PACKAGING.md`](../docs/PACKAGING.md).

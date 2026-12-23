@@ -1,4 +1,4 @@
-name: Release deb
+name: Release
 
 on:
   push:
@@ -15,7 +15,6 @@ permissions:
   contents: write
 
 env:
-  GTK4_LAYER_SHELL_TAG: "v1.3.0"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -76,8 +75,8 @@ jobs:
             freerdp3-dev libwinpr3-dev \
             dpkg-dev fakeroot \
             gettext
-          pkg-config --atleast-version=4.18 gtk4
-          pkg-config --atleast-version=1.0 gtk4-layer-shell-0
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.3 gtk4-layer-shell-0
           echo "GTK $(pkg-config --modversion gtk4), layer-shell $(pkg-config --modversion gtk4-layer-shell-0)"
 
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -87,7 +86,7 @@ jobs:
           shared-key: ubuntu-26.04
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        run: cargo install cargo-deny --locked --version 0.20.2
 
       - name: cargo deny
         working-directory: metis-os-workspace
@@ -113,105 +112,58 @@ jobs:
           path: metis-os-workspace/dist/*.deb
           if-no-files-found: error
 
-  deb-debian-13:
-    name: Build metis-desktop .deb (Debian 13)
+  pkg-arch:
+    name: Build metis-desktop pacman package (Arch Linux)
     needs: resolve-version
     runs-on: ubuntu-latest
     container:
-      image: debian:trixie
+      image: archlinux:latest
       options: --user root
     steps:
-      # Minimal tools first — debian:trixie has no git by default.
-      - name: Bootstrap apt tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git
+      - name: Bootstrap pacman tools
+        run: pacman -Syu --noconfirm --needed base-devel git sudo namcap
 
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libclang-dev \
-            libgtk-4-dev libadwaita-1-dev \
-            libgtk4-layer-shell-dev \
-            libudev-dev libinput-dev libseat-dev \
-            libgbm-dev libdrm-dev libegl1-mesa-dev libgles2-mesa-dev \
-            libdisplay-info-dev libpam0g-dev \
-            libpipewire-0.3-dev \
-            libpulse-dev \
-            libasound2-dev \
-            libopus-dev \
-            liblcms2-dev \
-            libwayland-dev wayland-protocols \
-            libeis-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libswscale-dev libswresample-dev \
-            libva-dev \
-            freerdp3-dev libwinpr3-dev \
-            libgirepository1.0-dev gobject-introspection \
-            meson ninja-build valac \
-            dpkg-dev fakeroot \
-            gettext
-          if pkg-config --exists gtk4-layer-shell-0 2>/dev/null; then
-            echo "BUNDLE_LAYER=0" >> "$GITHUB_ENV"
-            pkg-config --modversion gtk4-layer-shell-0
-          else
-            ./metis-os-workspace/scripts/fetch-gtk4-layer-shell.sh /tmp/gtk4-layer-shell
-            cd /tmp/gtk4-layer-shell
-            meson setup build --prefix=/usr/local -Dexamples=false -Ddocs=false -Dtests=false
-            ninja -C build && ninja -C build install && ldconfig
-            echo "PKG_CONFIG_PATH=/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig" >> "$GITHUB_ENV"
-            echo "BUNDLE_LAYER=1" >> "$GITHUB_ENV"
-            pkg-config --modversion gtk4-layer-shell-0
-          fi
-
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Install cargo-deny
-        run: |
-          . "$HOME/.cargo/env"
-          cargo install cargo-deny --locked
-
-      - name: cargo deny
-        working-directory: metis-os-workspace
-        run: |
-          . "$HOME/.cargo/env"
-          cargo deny check
-
-      - name: Build release binaries + package .deb
-        working-directory: metis-os-workspace
+      # makepkg refuses to run as root; -s installs depends/makedepends via sudo.
+      - name: makepkg (this checkout)
         env:
           VERSION: ${{ needs.resolve-version.outputs.version }}
-          DISTRO_SUITE: debian13
-          BUNDLE_GTK4_LAYER_SHELL: ${{ env.BUNDLE_LAYER }}
-          CARGO_TARGET_DIR: ${{ github.workspace }}/metis-os-workspace/target
-          METIS_CARGO_TARGET_DIR: ${{ github.workspace }}/metis-os-workspace/target
         run: |
-          . "$HOME/.cargo/env"
-          ./scripts/package-deb.sh
-          ls -lh dist/*.deb
-          test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/share/metis/locale/.*/metis\.mo$')" -ge 2
-          test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/share/metis/locale/.*/metis\.ftl$')" -ge 2
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          mkdir -p /build
+          cp metis-os-workspace/packaging/arch/PKGBUILD /build/
+          sed -i "s/^pkgver=.*/pkgver=${VERSION//-/_}/" /build/PKGBUILD
+          chown -R builder /build
+          cd /build
+          sudo -u builder env METIS_LOCAL_SRC="$GITHUB_WORKSPACE" \
+            makepkg -s --noconfirm --skipinteg
+          ls -lh /build/*.pkg.tar.zst
+          namcap /build/metis-desktop-[0-9]*.pkg.tar.zst || true
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp /build/metis-desktop-[0-9]*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+
+      - name: Install smoke test
+        run: |
+          pacman -U --noconfirm dist/metis-desktop-*.pkg.tar.zst
+          test -x /usr/bin/metis-compositor
+          test -x /usr/libexec/metis-polkit-agent
+          grep -q system-auth /etc/pam.d/metis
 
       - uses: actions/upload-artifact@v4
         with:
-          name: metis-deb-debian13
-          path: metis-os-workspace/dist/*.deb
+          name: metis-pkg-arch
+          path: dist/*.pkg.tar.zst
           if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
-    needs: [resolve-version, deb-ubuntu-26-04, deb-debian-13]
+    needs: [resolve-version, deb-ubuntu-26-04, pkg-arch]
     if: |
       always() &&
       needs.deb-ubuntu-26-04.result == 'success' &&
-      needs.deb-debian-13.result == 'success' &&
+      needs.pkg-arch.result == 'success' &&
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') ||
        github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -219,24 +171,35 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: metis-deb-*
+          pattern: metis-*
           merge-multiple: true
-        continue-on-error: true
 
       - name: List artifacts
-        run: find artifacts -type f -name '*.deb' -ls || true
+        run: find artifacts -type f \( -name '*.deb' -o -name '*.pkg.tar.zst' \) -ls
 
-      - name: Require at least one .deb
+      - name: Require both packages
         run: |
           test "$(find artifacts -type f -name '*.deb' | wc -l)" -ge 1
+          test "$(find artifacts -type f -name '*.pkg.tar.zst' | wc -l)" -ge 1
 
       - name: Publish GitHub Release (tag)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.deb
+          files: |
+            artifacts/*.deb
+            artifacts/*.pkg.tar.zst
           generate_release_notes: true
           fail_on_unmatched_files: true
+          body: |
+            ```bash
+            # Ubuntu 26.04+
+            sudo apt install ./metis-desktop_${{ needs.resolve-version.outputs.version }}-1_amd64.ubuntu26.04.deb
+            # Arch Linux
+            sudo pacman -U ./metis-desktop-${{ needs.resolve-version.outputs.version }}-1-x86_64.pkg.tar.zst
+            # NixOS: see nix/README.md (flake module, programs.metis.enable = true)
+            ```
+            Then log out and pick **Metis** at the greeter.
 
       - name: Publish GitHub prerelease (manual)
         if: github.event_name == 'workflow_dispatch'
@@ -245,16 +208,18 @@ jobs:
           tag_name: test-${{ github.sha }}
           name: Test build ${{ github.sha }}
           prerelease: true
-          files: artifacts/*.deb
+          files: |
+            artifacts/*.deb
+            artifacts/*.pkg.tar.zst
           generate_release_notes: false
           fail_on_unmatched_files: true
           body: |
-            Manual workflow_dispatch multi-suite build.
+            Manual workflow_dispatch build.
 
             ```bash
             # Ubuntu 26.04+
             sudo apt install ./metis-desktop_${{ needs.resolve-version.outputs.version }}-1_amd64.ubuntu26.04.deb
-            # Debian 13+
-            sudo apt install ./metis-desktop_${{ needs.resolve-version.outputs.version }}-1_amd64.debian13.deb
+            # Arch Linux
+            sudo pacman -U ./metis-desktop-*-x86_64.pkg.tar.zst
             ```
             Then log out and pick **Metis** at the greeter.

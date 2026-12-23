@@ -1,0 +1,128 @@
+# Maintainer: Metis Developers <metis@localhost>
+#
+# Latest master from git (AUR metis-desktop-git):
+#   cd metis-os-workspace/packaging/arch/metis-desktop-git && makepkg -si
+#
+# Keep depends / optdepends / _metis_bins in sync with ../PKGBUILD
+# (scripts/check-arch-pkgbuilds.sh enforces it).
+
+pkgname=metis-desktop-git
+pkgver=r0.0000000
+pkgrel=1
+pkgdesc="Metis Wayland desktop environment (compositor, shell, settings) — git master"
+arch=('x86_64')
+url="https://github.com/digitalexpl0it/Metis"
+license=('MIT')
+depends=(
+  'gtk4>=4.22'
+  libadwaita
+  'gtk4-layer-shell>=1.3'
+  libpulse
+  alsa-lib
+  opus
+  libinput
+  seatd
+  mesa
+  libdrm
+  libdisplay-info
+  pam
+  'pipewire>=1.6'
+  pipewire-pulse
+  wireplumber
+  lcms2
+  wayland
+  libei
+  openssl
+  kitty
+  xdg-desktop-portal
+  tesseract
+  tesseract-data-eng
+  'ffmpeg>=2:8.0'
+  freerdp
+  networkmanager
+  upower
+  bluez
+  packagekit
+  polkit
+  fcitx5
+  fcitx5-gtk
+  fcitx5-qt
+  fcitx5-configtool
+  openssh
+)
+optdepends=(
+  'gnome-keyring: alternate Secret Service provider (Metis ships metis-secretsd)'
+  'keepassxc: alternate Secret Service provider'
+  'xdg-desktop-portal-gtk: portal FileChooser / notifications'
+  'nftables: Remote access LAN firewall'
+  'networkmanager-openvpn: OpenVPN profiles in Settings → Network'
+  'wireguard-tools: WireGuard userspace helpers'
+  'gnome-remote-desktop: RDP session sharing host'
+  'gamemode: gaming performance daemon'
+  'intel-media-driver: Metis Remote VAAPI encode on Intel GPUs'
+  'libva-mesa-driver: Metis Remote VAAPI encode on AMD GPUs'
+  'nvidia-utils: Metis Remote NVENC encode on NVIDIA GPUs'
+  'hwdata: GPU names in the Metis Remote encode GPU picker'
+  'flatpak: Flatpak app support'
+  'fwupd: firmware updates in the Metis updater'
+  'ibus: alternate input method framework'
+  'fcitx5-chinese-addons: Chinese input engines for Fcitx5'
+  'fcitx5-mozc: Japanese Mozc engine for Fcitx5'
+  'fcitx5-anthy: Japanese Anthy engine for Fcitx5'
+  'poppler: pdftotext / pdftoppm for File search PDF index + first-page preview'
+  'libreoffice-still: Office text preview in File search (or libreoffice-fresh)'
+  'libreoffice-fresh: Office text preview in File search (or libreoffice-still)'
+)
+makedepends=(
+  'rust>=1.95'
+  cargo
+  pkgconf
+  git
+  gettext
+  clang
+)
+provides=('metis-desktop')
+conflicts=('metis-desktop')
+backup=('etc/pam.d/metis')
+options=('!lto')
+source=("metis::git+https://github.com/digitalexpl0it/Metis.git")
+sha256sums=('SKIP')
+
+_metis_bins=(
+  metis-compositor metis-shell metis-settings metis-portal metis-remote
+  metis-rdp-host metis-polkit-agent metis-viewer metis-screenshot metis-gaming
+  metis-encode metis-rudp-host metis-secretsd metis-indexd
+)
+
+pkgver() {
+  cd "$srcdir/metis"
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$srcdir/metis/metis-os-workspace"
+  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/metis/metis-os-workspace"
+  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  local p args=()
+  for p in "${_metis_bins[@]}"; do args+=(-p "$p"); done
+  cargo build --frozen --release "${args[@]}"
+}
+
+package() {
+  local workspace="$srcdir/metis/metis-os-workspace"
+  export STAGE="$pkgdir"
+  export WORKSPACE="$workspace"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export ASSETS_DIR="$workspace/assets"
+  export BUNDLE_GTK4_LAYER_SHELL=0
+  export PREFIX_LIBDIR=usr/lib
+  export PAM_FLAVOR=arch
+  "$workspace/scripts/stage-fhs.sh"
+  install -Dm644 "$srcdir/metis/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

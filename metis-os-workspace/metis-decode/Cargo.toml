@@ -11,7 +11,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 metis-encode = { workspace = true }
 # System FFmpeg — software decode + swscale to RGBA.
-ffmpeg-next = { version = "8", default-features = false, features = ["codec", "format", "software-scaling"] }
+ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "software-scaling"] }
 
 [features]
 # Exposes `metis_decode::testing` (tiny H.264 AU) to other crates' tests.

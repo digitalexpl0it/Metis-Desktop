@@ -10,6 +10,9 @@
 #   BUNDLE_GTK4_LAYER_SHELL=1  — copy libgtk4-layer-shell into STAGE (only when the
 #                                build image lacks libgtk4-layer-shell-dev)
 #   PREFIX_LIBDIR=usr/lib/x86_64-linux-gnu  — library dir under STAGE (Debian/Ubuntu)
+#   PAM_FLAVOR=debian|arch|none  — /etc/pam.d/metis stack (common-auth on
+#                                Debian/Ubuntu, system-auth on Arch; none for
+#                                NixOS, whose module declares the service)
 #
 # Usage:
 #   STAGE=… WORKSPACE=… CARGO_TARGET_DIR=… BUNDLE_GTK4_LAYER_SHELL=1 \
@@ -25,6 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ASSETS_DIR="${ASSETS_DIR:-$WORKSPACE/assets}"
 BUNDLE_GTK4_LAYER_SHELL="${BUNDLE_GTK4_LAYER_SHELL:-0}"
 PREFIX_LIBDIR="${PREFIX_LIBDIR:-usr/lib/x86_64-linux-gnu}"
+PAM_FLAVOR="${PAM_FLAVOR:-debian}"
 
 log() { printf '==> %s\n' "$*"; }
 
@@ -149,7 +153,12 @@ install -Dm644 "$ASSETS_DIR/metis-settings-48.png" "$STAGE/usr/share/icons/hicol
 install -Dm644 "$ASSETS_DIR/metis-settings.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/metis-settings.png"
 install -Dm644 "$ASSETS_DIR/metis-viewer-48.png" "$STAGE/usr/share/icons/hicolor/48x48/apps/metis-viewer.png"
 install -Dm644 "$ASSETS_DIR/metis-viewer.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/metis-viewer.png"
-install -Dm644 "$ASSETS_DIR/pam-metis" "$STAGE/etc/pam.d/metis"
+case "$PAM_FLAVOR" in
+  debian) install -Dm644 "$ASSETS_DIR/pam-metis" "$STAGE/etc/pam.d/metis" ;;
+  arch) install -Dm644 "$ASSETS_DIR/pam-metis.arch" "$STAGE/etc/pam.d/metis" ;;
+  none) ;;
+  *) echo "ERROR: PAM_FLAVOR must be debian, arch or none (got: $PAM_FLAVOR)" >&2; exit 1 ;;
+esac
 install -Dm644 "$WORKSPACE/packaging/polkit/org.metis.policy" \
   "$STAGE/usr/share/polkit-1/actions/org.metis.policy"
 

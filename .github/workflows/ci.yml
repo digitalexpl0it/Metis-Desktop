@@ -12,19 +12,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Runs on the support floor (Debian 13: GTK 4.18, gtk4-layer-shell 1.0,
-  # PipeWire 1.4). Newer targets (Ubuntu 26.04, Arch, NixOS) only move up.
+  # Runs on the support floor (Ubuntu 26.04: GTK 4.22, gtk4-layer-shell 1.3,
+  # PipeWire 1.6, FFmpeg 8.0). Arch / NixOS only move up from here.
   quality:
-    name: fmt · clippy · test · deny (Debian 13 floor)
+    name: fmt · clippy · test · deny (Ubuntu 26.04 floor)
     runs-on: ubuntu-latest
     container:
-      image: debian:trixie
+      image: ubuntu:26.04
       options: --user root
     defaults:
       run:
         working-directory: metis-os-workspace
     steps:
-      # debian:trixie has no git/curl by default.
+      # The ubuntu image has no git/curl by default.
       - name: Bootstrap apt tools
         working-directory: /
         run: |
@@ -35,7 +35,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          apt-get install -y --no-install-recommends \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev \
             libclang-dev \
             libgtk-4-dev libadwaita-1-dev \
@@ -58,9 +58,12 @@ jobs:
 
       - name: Check support-floor versions
         run: |
-          echo "GTK $(pkg-config --modversion gtk4), layer-shell $(pkg-config --modversion gtk4-layer-shell-0)"
-          pkg-config --atleast-version=4.18 gtk4
-          pkg-config --atleast-version=1.0 gtk4-layer-shell-0
+          echo "GTK $(pkg-config --modversion gtk4), layer-shell $(pkg-config --modversion gtk4-layer-shell-0), FFmpeg avcodec $(pkg-config --modversion libavcodec)"
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.3 gtk4-layer-shell-0
+          pkg-config --atleast-version=1.6 libpipewire-0.3
+          # libavcodec 62 = FFmpeg 8.0
+          pkg-config --atleast-version=62 libavcodec
 
       # Pin so Clippy/rustfmt cannot silently tighten between pushes
       # (unpinned stable floated to 1.100 and caused a needless_bool/fmt cascade).
@@ -71,7 +74,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: metis-os-workspace -> target
-          shared-key: ci-debian-13
+          shared-key: ci-ubuntu-26-04
 
       # Pinned (same as security.yml) so a new cargo-deny release cannot change
       # check semantics between pushes.
@@ -86,8 +89,46 @@ jobs:
           apt-get install -y --no-install-recommends ripgrep
           ./scripts/check-layer-shell-popovers.sh
 
+      - name: Arch PKGBUILDs in sync
+        run: ./scripts/check-arch-pkgbuilds.sh
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+  # Rolling distro: newest GTK / FFmpeg / Mesa. Catches API breaks (e.g. a new
+  # FFmpeg major) before Arch users hit them.
+  arch:
+    name: build · test (Arch Linux, rolling)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --user root
+    defaults:
+      run:
+        working-directory: metis-os-workspace
+    steps:
+      - name: Bootstrap pacman tools
+        working-directory: /
+        run: pacman -Syu --noconfirm --needed git ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (scripts/deps/arch.sh)
+        run: |
+          . scripts/deps/arch.sh
+          pacman -S --noconfirm --needed "${METIS_PACMAN_PACKAGES[@]}"
+          echo "GTK $(pkg-config --modversion gtk4), FFmpeg avcodec $(pkg-config --modversion libavcodec), rustc $(rustc --version)"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: metis-os-workspace -> target
+          shared-key: ci-arch
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

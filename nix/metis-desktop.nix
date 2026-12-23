@@ -17,51 +17,62 @@
   libgbm,
   libdrm,
   libglvnd,
+  libxkbcommon,
+  wayland,
   libdisplay-info,
   pam,
   pipewire,
   lcms2,
-  wayland,
   wayland-protocols,
   libei,
   openssl,
+  aws-lc,
+  sqlite,
   mesa,
   ffmpeg,
   freerdp,
   gettext,
-  poppler_utils,
+  poppler-utils,
   makeWrapper,
+  wrapGAppsHook4,
+  addDriverRunpath,
   src,
 }:
 
-assert lib.assertMsg (lib.versionAtLeast rustPlatform.rust.rustc.version "1.95")
-  "metis-desktop needs rustc >= 1.95 (workspace rust-version); use a newer nixpkgs";
-assert lib.assertMsg (lib.versionAtLeast gtk4.version "4.18")
-  "metis-desktop needs GTK >= 4.18 (gtk4-rs feature v4_18)";
-assert lib.assertMsg (lib.versionAtLeast gtk4-layer-shell.version "1.0")
-  "metis-desktop needs gtk4-layer-shell >= 1.0";
+let
+  workspace = lib.importTOML ../metis-os-workspace/Cargo.toml;
+in
+
+assert lib.assertMsg (lib.versionAtLeast rustPlatform.rust.rustc.version workspace.workspace.package.rust-version)
+  "metis-desktop needs rustc >= ${workspace.workspace.package.rust-version} (workspace rust-version); use a newer nixpkgs";
+assert lib.assertMsg (lib.versionAtLeast gtk4.version "4.22")
+  "metis-desktop needs GTK >= 4.22 (gtk4-rs feature v4_22)";
+assert lib.assertMsg (lib.versionAtLeast gtk4-layer-shell.version "1.3")
+  "metis-desktop needs gtk4-layer-shell >= 1.3";
+assert lib.assertMsg (lib.versionAtLeast ffmpeg.version "8.0")
+  "metis-desktop needs FFmpeg >= 8.0 (ffmpeg-next 9)";
 
 rustPlatform.buildRustPackage rec {
   pname = "metis-desktop";
-  version = "0.1.0.12";
+  inherit (workspace.workspace.package) version;
 
   inherit src;
   sourceRoot = "${src.name or "source"}/metis-os-workspace";
 
   cargoLock = {
     lockFile = ../metis-os-workspace/Cargo.lock;
-    # smithay is pinned via git in Cargo.lock — refresh after bumping the rev:
-    #   nix build .#metis-desktop 2>&1 | grep -A2 'got:'
-    outputHashes = {
-      "smithay-0.7.0" = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    };
+    # smithay / smithay-drm-extras are git dependencies pinned by rev in
+    # Cargo.lock; fetch them from the lock instead of hand-kept outputHashes.
+    allowBuiltinFetchGit = true;
   };
 
   nativeBuildInputs = [
     pkg-config
     gettext
     makeWrapper
+    wrapGAppsHook4
     rustPlatform.bindgenHook
+    addDriverRunpath
   ];
 
   buildInputs = [
@@ -80,23 +91,27 @@ rustPlatform.buildRustPackage rec {
     libgbm
     libdrm
     libglvnd
+    libxkbcommon
+    wayland
     libdisplay-info
     pam
     pipewire
     lcms2
-    wayland
     wayland-protocols
     libei
     openssl
+    # rustls / Quinn crypto: nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1.
+    aws-lc
+    # rusqlite (search tags, shell): the cargo hook links system libs, not `bundled`.
+    sqlite
     mesa
-    # metis-encode (Metis Remote): libavcodec VAAPI/NVENC + swscale.
+    # metis-encode (Metis Remote): libavcodec VAAPI / NVENC / x264 / SVT-AV1 + swscale.
     ffmpeg
     # metis-rdp-host: FreeRDP shadow server (portal ScreenCast capture).
     freerdp
-    # metis-indexd: optional PDF body extract via pdftotext.
-    poppler_utils
   ];
 
+  # Same binary set as scripts/package-deb.sh and the Arch PKGBUILD.
   cargoBuildFlags = [
     "-p" "metis-compositor"
     "-p" "metis-shell"
@@ -104,11 +119,11 @@ rustPlatform.buildRustPackage rec {
     "-p" "metis-portal"
     "-p" "metis-remote"
     "-p" "metis-rdp-host"
+    "-p" "metis-polkit-agent"
     "-p" "metis-viewer"
+    "-p" "metis-screenshot"
     "-p" "metis-gaming"
-    # metis-encode-probe: isolated encode worker, must sit next to metis-compositor.
     "-p" "metis-encode"
-    # metis-rudp-host: Metis Remote network edge (Quinn/PAM), spawned by the compositor.
     "-p" "metis-rudp-host"
     "-p" "metis-secretsd"
     "-p" "metis-indexd"
@@ -116,76 +131,64 @@ rustPlatform.buildRustPackage rec {
 
   doCheck = false;
 
-  postInstall = ''
-    assets="$NIX_BUILD_TOP/${sourceRoot}/assets"
-    polkit="$NIX_BUILD_TOP/${sourceRoot}/packaging/polkit/org.metis.policy"
-
-    mkdir -p \
-      "$out/share/wayland-sessions" \
-      "$out/share/xdg-desktop-portal/portals" \
-      "$out/share/applications" \
-      "$out/share/icons/hicolor/48x48/apps" \
-      "$out/share/icons/hicolor/256x256/apps" \
-      "$out/share/metis/wallpapers" \
-      "$out/share/metis/locale" \
-      "$out/share/metis/dbus-1/services" \
-      "$out/share/polkit-1/actions" \
-      "$out/etc/pam.d"
-
-    install -Dm755 "$assets/metis-session" "$out/bin/metis-session"
-    if [[ -x "$out/bin/metis-secretsd" ]]; then
-      # Metis-scoped path — avoid share/dbus-1/services (conflicts with gnome-keyring).
-      install -Dm644 "$assets/org.freedesktop.secrets.service" \
-        "$out/share/metis/dbus-1/services/org.freedesktop.secrets.service"
-      substituteInPlace "$out/share/metis/dbus-1/services/org.freedesktop.secrets.service" \
-        --replace-fail "Exec=/usr/bin/metis-secretsd" "Exec=$out/bin/metis-secretsd"
-      substituteInPlace "$out/bin/metis-session" \
-        --replace-fail ": # metis-share-dirs" "metis_prepend_data_dir \"$out/share/metis\""
-    fi
-    install -Dm644 "$assets/metis.desktop" "$out/share/wayland-sessions/metis.desktop"
-    install -Dm644 "$assets/metis.portal" "$out/share/xdg-desktop-portal/portals/metis.portal"
-    install -Dm644 "$assets/metis-portals.conf" "$out/share/xdg-desktop-portal/metis-portals.conf"
-    install -Dm644 "$assets/metis-settings.desktop" "$out/share/applications/metis-settings.desktop"
-    install -Dm644 "$assets/metis-viewer.desktop" "$out/share/applications/metis-viewer.desktop"
-    install -Dm644 "$assets/metis-settings-48.png" "$out/share/icons/hicolor/48x48/apps/metis-settings.png"
-    install -Dm644 "$assets/metis-settings.png" "$out/share/icons/hicolor/256x256/apps/metis-settings.png"
-    install -Dm644 "$assets/metis-viewer-48.png" "$out/share/icons/hicolor/48x48/apps/metis-viewer.png"
-    install -Dm644 "$assets/metis-viewer.png" "$out/share/icons/hicolor/256x256/apps/metis-viewer.png"
-    install -Dm644 "$assets/pam-metis" "$out/etc/pam.d/metis"
-    if [[ -f "$polkit" ]]; then
-      install -Dm644 "$polkit" "$out/share/polkit-1/actions/org.metis.policy"
-    fi
-
-    substituteInPlace "$out/share/wayland-sessions/metis.desktop" \
-      --replace-fail "Exec=metis-session" "Exec=$out/bin/metis-session" \
-      --replace-fail "TryExec=metis-session" "TryExec=$out/bin/metis-session"
-
-    if [[ -d "$assets/locale" ]]; then
-      cp -a "$assets/locale/." "$out/share/metis/locale/"
-    fi
-    shopt -s nullglob
-    for wp in "$assets"/wallpapers/*.{png,jpg,jpeg,webp,PNG,JPG,JPEG,WEBP}; do
-      [[ -f "$wp" ]] || continue
-      install -Dm644 "$wp" "$out/share/metis/wallpapers/$(basename "$wp")"
-    done
-
-    if [[ -x "$out/bin/metis-indexd" ]]; then
-      wrapProgram "$out/bin/metis-indexd" \
-        --prefix PATH : ${lib.makeBinPath [ poppler_utils ]}
-    fi
-    # PDF first-page preview in File search (pdftoppm). LibreOffice stays a
-    # system optional — too large to pull into the package by default.
-    if [[ -x "$out/bin/metis-shell" ]]; then
-      wrapProgram "$out/bin/metis-shell" \
-        --prefix PATH : ${lib.makeBinPath [ poppler_utils ]}
-    fi
+  postPatch = ''
+    patchShebangs scripts assets/metis-session
   '';
 
-  meta = with lib; {
+  # One install layout for every distro: stage the FHS tree like the .deb /
+  # PKGBUILD, then lift usr/ into $out.
+  postInstall = ''
+    fake_target="$TMPDIR/metis-target"
+    mkdir -p "$fake_target"
+    ln -s "$out/bin" "$fake_target/release"
+    STAGE="$TMPDIR/metis-stage" WORKSPACE="$PWD" CARGO_TARGET_DIR="$fake_target" \
+      PREFIX_LIBDIR=usr/lib PAM_FLAVOR=none \
+      bash scripts/stage-fhs.sh
+    rm -rf "$TMPDIR/metis-stage/usr/bin"
+    cp -a "$TMPDIR/metis-stage/usr/." "$out/"
+    install -Dm755 assets/metis-session "$out/bin/metis-session"
+    rmdir "$out/lib" 2>/dev/null || true
+
+    substituteInPlace "$out/share/wayland-sessions/metis.desktop" \
+      --replace-fail "=metis-session" "=$out/bin/metis-session"
+    substituteInPlace "$out/share/metis/dbus-1/services/org.freedesktop.secrets.service" \
+      --replace-fail "Exec=/usr/bin/metis-secretsd" "Exec=$out/bin/metis-secretsd"
+    substituteInPlace "$out/share/polkit-1/actions/org.metis.policy" \
+      --replace-fail "/usr/bin/metis-remote" "$out/bin/metis-remote"
+    substituteInPlace "$out/bin/metis-session" \
+      --replace-fail ": # metis-share-dirs" "metis_prepend_data_dir \"$out/share/metis\""
+  '';
+
+  # Wrap only the session entry point and the standalone GTK apps (GSettings
+  # schemas, icons, pixbuf loaders). The compositor, polkit agent and
+  # metis-remote stay unwrapped: they're found by exact name / pkexec path.
+  dontWrapGApps = true;
+
+  postFixup = ''
+    # libEGL / libxkbcommon / libwayland-client are dlopen()ed (smithay, winit),
+    # and GPU drivers live in /run/opengl-driver on NixOS. Runs before wrapping:
+    # wrapProgram moves the ELF to a hidden .<name>-wrapped file.
+    for f in "$out"/bin/* "$out"/libexec/*; do
+      if isELF "$f"; then
+        patchelf --add-rpath "${lib.makeLibraryPath [ libglvnd libxkbcommon wayland ]}" "$f"
+        addDriverRunpath "$f"
+      fi
+    done
+
+    for bin in metis-session metis-settings metis-viewer metis-screenshot; do
+      wrapProgram "$out/bin/$bin" "''${gappsWrapperArgs[@]}" \
+        --prefix PATH : ${lib.makeBinPath [ poppler-utils ]}
+    done
+    wrapProgram "$out/bin/metis-indexd" --prefix PATH : ${lib.makeBinPath [ poppler-utils ]}
+  '';
+
+  passthru.providedSessions = [ "metis" ];
+
+  meta = {
     description = "Metis Wayland desktop environment";
     homepage = "https://github.com/digitalexpl0it/Metis";
-    license = licenses.mit;
-    platforms = platforms.linux;
+    license = lib.licenses.mit;
+    platforms = lib.platforms.linux;
     mainProgram = "metis-session";
   };
 }

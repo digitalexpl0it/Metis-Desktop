@@ -17,8 +17,21 @@ thread_local! {
 
 fn prefers_dark() -> bool {
     gtk::Settings::default()
-        .map(|s| s.is_gtk_application_prefer_dark_theme())
+        .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
         .unwrap_or(true)
+}
+
+/// Drives Adwaita's dark variant and CSS `prefers-color-scheme`. Only writes on
+/// change: GTK notifies even for an identical value.
+fn set_color_scheme(settings: &gtk::Settings, dark: bool) {
+    let scheme = if dark {
+        gtk::InterfaceColorScheme::Dark
+    } else {
+        gtk::InterfaceColorScheme::Light
+    };
+    if settings.gtk_interface_color_scheme() != scheme {
+        settings.set_gtk_interface_color_scheme(scheme);
+    }
 }
 
 fn resolve_active() -> ResolvedUiTheme {
@@ -77,7 +90,7 @@ pub fn reapply_for_mode(mode: ThemeMode) {
 
 fn reapply_tokens(tokens: &ThemeTokens, dark: bool) {
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(dark);
+        set_color_scheme(&settings, dark);
     }
     PROVIDERS.with(|p| {
         if let Some((base, extra)) = p.borrow().as_ref() {

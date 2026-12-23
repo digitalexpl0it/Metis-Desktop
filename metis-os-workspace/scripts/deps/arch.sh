@@ -12,14 +12,11 @@ METIS_PACMAN_PACKAGES=(
   curl
   git
   gettext
-  meson
-  ninja
-  vala
-  gobject-introspection
   gtk4
   libadwaita
   gtk4-layer-shell
   libpulse
+  alsa-lib
   opus
   libinput
   seatd
@@ -40,6 +37,10 @@ METIS_PACMAN_PACKAGES=(
   tesseract-data-eng
   ffmpeg
   libva
+  # metis-rdp-host links libfreerdp-server; Viewer launches the FreeRDP client.
+  freerdp
+  # GPU names in Settings → Metis Remote → Encode GPU.
+  hwdata
   nftables
   polkit
   # Runtime hosts Metis shells out to / talks to over D-Bus (not build-only).
@@ -59,5 +60,4 @@ METIS_PACMAN_PACKAGES=(
 
 METIS_PACMAN_REMOTE=(
   gnome-remote-desktop
-  freerdp
 )

@@ -276,7 +276,7 @@ fn theme_token_name() -> &'static str {
         metis_config::ThemeMode::Dark => "dark",
         metis_config::ThemeMode::System => {
             if gtk::Settings::default()
-                .map(|s| s.is_gtk_application_prefer_dark_theme())
+                .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
                 .unwrap_or(true)
             {
                 "dark"
@@ -294,7 +294,14 @@ fn install_consent_css() {
     let name = theme_token_name();
     let tokens = metis_config::load_theme_tokens(name);
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(name == "dark");
+        let scheme = if name == "dark" {
+            gtk::InterfaceColorScheme::Dark
+        } else {
+            gtk::InterfaceColorScheme::Light
+        };
+        if settings.gtk_interface_color_scheme() != scheme {
+            settings.set_gtk_interface_color_scheme(scheme);
+        }
     }
 
     let surface = &tokens.surface_raised;

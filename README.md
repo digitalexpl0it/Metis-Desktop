@@ -140,7 +140,7 @@ and [Screenshots](docs/USER_GUIDE.md#screenshots) (portal capture via `metis-por
   GL rendering; **winit** nested backend for safe in-desktop trials; DRM/KMS +
   libseat for greeter sessions; `calloop` event loop; server-side decorations;
   XWayland for X11 apps.
-- **Shell / UI:** GTK 4.18+ (`gtk4-rs` 0.11) with [`gtk4-layer-shell`](https://github.com/wmww/gtk4-layer-shell);
+- **Shell / UI:** GTK 4.22+ (`gtk4-rs` 0.11) with [`gtk4-layer-shell`](https://github.com/wmww/gtk4-layer-shell);
   on-demand Control Center / Notification Center / Task View; `zbus` for notifications.
 - **IPC:** JSON over Unix sockets (`metis-protocol`) plus a runtime command file under `$XDG_RUNTIME_DIR/metis/`.
 - **Metis Remote:** Quinn/RUDP desktop stream (hardware VAAPI/NVENC encode in an
@@ -184,78 +184,68 @@ the modifier (`METIS_MOD=alt`). Details: [User Guide §1](docs/USER_GUIDE.md#1-l
 When you are ready for a full session (own TTY / greeter), install and pick
 **Metis** at login — that path uses the **DRM/KMS** backend.
 
-### Install from a `.deb` (Ubuntu / Debian)
+**Supported platforms:** Ubuntu 26.04+, Arch Linux, NixOS (nixos-unstable /
+26.05+). Metis tracks current libraries — GTK ≥ 4.22, gtk4-layer-shell ≥ 1.3,
+PipeWire ≥ 1.6, FFmpeg ≥ 8.0 — so Debian 13 and Ubuntu 24.04 are not supported
+([decision record](docs/decisions/platform-floor.md)).
 
-Download the matching `metis-desktop_*_amd64.<suite>.deb` from
+### Ubuntu 26.04+
+
+Download `metis-desktop_*_amd64.ubuntu26.04.deb` from
 [GitHub Releases](https://github.com/digitalexpl0it/Metis/releases):
-
-| Suite in filename | OS                 |
-| ----------------- | ------------------ |
-| `ubuntu26.04`     | Ubuntu 26.04+      |
-| `debian13`        | Debian 13 (trixie)+ |
 
 ```bash
 sudo apt install ./metis-desktop_VERSION-1_amd64.ubuntu26.04.deb
 ```
 
-See [`docs/PACKAGING.md`](docs/PACKAGING.md). Log out and pick **Metis** at the greeter.
-
 **Note:** The package is named `metis-desktop`, not `metis` (avoids colliding with
 Ubuntu’s unrelated math package).
 
-**Supported platforms:** Ubuntu 26.04+, Debian 13+, Arch Linux, NixOS 26.05+.
-Metis needs GTK ≥ 4.18 and gtk4-layer-shell ≥ 1.0, so Ubuntu 24.04 (GTK 4.14) is
-no longer supported.
+### Arch Linux
+
+Download `metis-desktop-*-x86_64.pkg.tar.zst` from
+[GitHub Releases](https://github.com/digitalexpl0it/Metis/releases), or build the
+package from a clone — both are managed by pacman (`pacman -R metis-desktop`
+removes everything):
+
+```bash
+sudo pacman -U ./metis-desktop-VERSION-1-x86_64.pkg.tar.zst
+# or, from a clone (makepkg → pacman, working tree incl. local changes):
+git clone https://github.com/digitalexpl0it/Metis.git && cd Metis
+./install.sh --pkg
+```
+
+AUR-style PKGBUILDs: [`packaging/arch/PKGBUILD`](metis-os-workspace/packaging/arch/PKGBUILD)
+(release tag) and [`packaging/arch/metis-desktop-git/PKGBUILD`](metis-os-workspace/packaging/arch/metis-desktop-git/PKGBUILD)
+(latest master). Testing in a VM first: [`docs/ARCH.md`](docs/ARCH.md).
+
+### NixOS
+
+```nix
+# flake.nix
+inputs.metis.url = "github:digitalexpl0it/Metis";
+inputs.metis.inputs.nixpkgs.follows = "nixpkgs";
+
+# nixosSystem modules
+metis.nixosModules.default
+{ programs.metis.enable = true; }
+```
+
+`sudo nixos-rebuild switch`, log out, pick **Metis**. Details and options:
+[`nix/README.md`](nix/README.md).
 
 ### From source (`./install.sh`)
 
-Ubuntu 26.04+, Debian 13+, or Arch:
+Ubuntu 26.04+ or Arch:
 
 ```bash
 git clone https://github.com/digitalexpl0it/Metis.git
 cd Metis
 ./install.sh --yes          # deps + release build → /usr/local + greeter session
+./install.sh --pkg --yes    # or: build a real .deb / pacman package and install it
 ```
 
-### Arch & NixOS (early adopters)
-
-Arch and NixOS users are often the first to try experimental Rust/Wayland
-compositors — Metis ships **in-tree** packaging for both so discovery is
-`makepkg` / `nix` away (no mystery build steps).
-
-**Arch** — [`packaging/arch/PKGBUILD`](metis-os-workspace/packaging/arch/PKGBUILD)
-(`metis-desktop`). Build from a release tag (AUR-style) or a local clone:
-
-```bash
-cd metis-os-workspace/packaging/arch
-makepkg -si
-# or from a checkout of this repo:
-METIS_LOCAL_SRC=/path/to/Metis makepkg -si
-```
-
-Publishing to the [AUR](https://aur.archlinux.org/) is a maintainer step (same
-PKGBUILD); keep `pkgver` aligned with GitHub tags. Until it is on the AUR, the
-repo PKGBUILD is the install path.
-
-**NixOS** — flake + `programs.metis` module
-([`flake.nix`](flake.nix), [`nix/README.md`](nix/README.md)):
-
-```nix
-# flake.nix
-inputs.metis.url = "github:digitalexpl0it/Metis";
-
-# configuration
-programs.metis.enable = true;
-programs.metis.package = inputs.metis.packages.${pkgs.system}.metis-desktop;
-```
-
-```bash
-nix build github:digitalexpl0it/Metis#metis-desktop   # one-shot package
-nix develop github:digitalexpl0it/Metis               # Rust/dev shell
-```
-
-Rebuild, log out, pick **Metis** at the greeter. First-time Nix builds may need
-a refreshed smithay `cargoLock.outputHashes` entry — see `nix/README.md`.
+Log out and pick **Metis** at the greeter.
 
 Full notes: [`docs/PACKAGING.md`](docs/PACKAGING.md).
 

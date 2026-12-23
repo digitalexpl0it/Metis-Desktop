@@ -1,19 +1,28 @@
-# Nix flake check (no full graphical session).
+# Nix flake: build metis-desktop and evaluate the NixOS module (no VM boot).
 name: Nix flake
 
 on:
   push:
+    branches: [main, master]
     paths:
       - "flake.nix"
       - "flake.lock"
       - "nix/**"
       - "metis-os-workspace/Cargo.lock"
       - "metis-os-workspace/**/Cargo.toml"
+      - "metis-os-workspace/scripts/stage-fhs.sh"
+      - "metis-os-workspace/assets/**"
+      - ".github/workflows/nix-flake.yml"
   pull_request:
     paths:
       - "flake.nix"
       - "flake.lock"
       - "nix/**"
+      - "metis-os-workspace/Cargo.lock"
+      - "metis-os-workspace/**/Cargo.toml"
+      - "metis-os-workspace/scripts/stage-fhs.sh"
+      - "metis-os-workspace/assets/**"
+      - ".github/workflows/nix-flake.yml"
   workflow_dispatch:
 
 jobs:
@@ -28,10 +37,5 @@ jobs:
         with:
           determinate: false
       - uses: DeterminateSystems/magic-nix-cache-action@v15
-      - name: flake check
-        run: |
-          # Evaluate / build packages (may take long on cold cache).
-          nix flake check --print-build-logs
-        continue-on-error: true
-      - name: evaluate package
-        run: nix eval .#packages.x86_64-linux.metis-desktop.name
+      - name: flake check (package build + module evaluation)
+        run: nix flake check --print-build-logs

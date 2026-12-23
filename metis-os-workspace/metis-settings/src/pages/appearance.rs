@@ -374,7 +374,7 @@ fn effective_name(mode: &ThemeMode) -> String {
         ThemeMode::Dark => "dark".to_string(),
         ThemeMode::System => {
             let dark = gtk::Settings::default()
-                .map(|s| s.is_gtk_application_prefer_dark_theme())
+                .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
                 .unwrap_or(true);
             if dark { "dark" } else { "light" }.to_string()
         }

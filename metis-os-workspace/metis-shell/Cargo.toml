@@ -15,7 +15,7 @@ name = "metis-ssh-askpass"
 path = "src/bin/ssh_askpass.rs"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
 glib = "0.22"
 gio = "0.22"
 gio-unix = "0.22"
@@ -23,7 +23,7 @@ tokio = { version = "1.0", features = ["rt", "rt-multi-thread", "macros", "time"
 thiserror = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
-gtk4-layer-shell = "0.8"
+gtk4-layer-shell = { version = "0.8", features = ["v1_3"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls-no-provider", "blocking"] }
 # aws-lc-rs: hybrid X25519+ML-KEM key exchange (rustls deprecated the ring provider).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

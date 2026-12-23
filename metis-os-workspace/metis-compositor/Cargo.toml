@@ -46,7 +46,7 @@ opus = "0.3"
 
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay"
-rev = "ac5991e"
+rev = "907cdaa"
 default-features = false
 features = [
     "backend_winit",
@@ -72,4 +72,4 @@ features = [
 
 [dependencies.smithay-drm-extras]
 git = "https://github.com/Smithay/smithay"
-rev = "ac5991e"
+rev = "907cdaa"

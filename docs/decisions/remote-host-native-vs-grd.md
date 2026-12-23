@@ -71,5 +71,5 @@ explicitly store `"backend": "gnome_rdp"` keep GRD.
    pointer hits the correct display.
 3. Credentials survive logout (runtime password file); pause-on-lock / resume;
    LAN-only firewall with native backend only.
-4. Confirm FreeRDP shadow runtime packages on Ubuntu 26.04+ / Debian 13
+4. Confirm FreeRDP shadow runtime packages on Ubuntu 26.04+ / Arch
    (`libfreerdp*-shadow` family as packaged).

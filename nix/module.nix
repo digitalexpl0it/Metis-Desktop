@@ -14,8 +14,22 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.metis-desktop or (throw "programs.metis.package: set package to self.packages.\${system}.metis-desktop");
-      description = "metis-desktop package (set from the Metis flake input).";
+      description = ''
+        metis-desktop package. The Metis flake's `nixosModules.default` sets
+        this to its own build; set it yourself when importing module.nix
+        directly.
+      '';
+    };
+
+    hardwareVideoEncode = lib.mkOption {
+      type = lib.types.bool;
+      default = pkgs.stdenv.hostPlatform.isx86_64;
+      defaultText = lib.literalExpression "pkgs.stdenv.hostPlatform.isx86_64";
+      description = ''
+        Add the Intel VAAPI driver (`intel-media-driver`) so Metis Remote can
+        encode on Intel GPUs. AMD's VAAPI driver ships with Mesa; NVIDIA NVENC
+        needs `hardware.nvidia` configured separately.
+      '';
     };
   };
 
@@ -23,32 +37,43 @@ in
     environment.systemPackages = [
       cfg.package
       pkgs.kitty
-      # Secret Service: Metis ships metis-secretsd; gnome-keyring is optional.
       pkgs.xdg-desktop-portal
       pkgs.xdg-desktop-portal-gtk
       pkgs.nftables
-      pkgs.polkit_gnome
+      # GPU names in Settings → Metis Remote → Encode GPU.
+      pkgs.hwdata
     ];
 
-    # Greeter session entry + portals from the package.
+    # Greeter session entry (needs passthru.providedSessions in the package).
     services.displayManager.sessionPackages = [ cfg.package ];
 
     xdg.portal = {
       enable = true;
-      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      extraPortals = [
+        pkgs.xdg-desktop-portal-gtk
+        cfg.package
+      ];
       configPackages = [ cfg.package ];
     };
 
     security.polkit.enable = true;
-    security.pam.services.metis.text = lib.mkDefault (
-      builtins.readFile "${cfg.package}/etc/pam.d/metis"
-    );
+    # Lock screen + Metis Remote login. NixOS builds the standard unix auth
+    # stack; fprintd / U2F follow security.pam.services.metis.{fprintAuth,u2fAuth}.
+    security.pam.services.metis = { };
 
     hardware.graphics.enable = lib.mkDefault true;
+    hardware.graphics.extraPackages = lib.mkIf cfg.hardwareVideoEncode [ pkgs.intel-media-driver ];
+
     services.pipewire = {
       enable = lib.mkDefault true;
       alsa.enable = lib.mkDefault true;
       pulse.enable = lib.mkDefault true;
     };
+    # NetworkManager (Settings → Network) is left to the host config: forcing it
+    # here would clash with networking.wireless.
+    services.upower.enable = lib.mkDefault true;
+    hardware.bluetooth.enable = lib.mkDefault true;
+    programs.dconf.enable = lib.mkDefault true;
+    fonts.enableDefaultPackages = lib.mkDefault true;
   };
 }

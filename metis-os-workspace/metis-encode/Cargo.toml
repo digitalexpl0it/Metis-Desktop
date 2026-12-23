@@ -17,7 +17,7 @@ serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 # System FFmpeg (libavcodec) — VAAPI/NVENC encoders + swscale upload path.
 # `filter` enables libavfilter for Phase 24 E zero-copy VPP (scale_vaapi / scale_cuda).
-ffmpeg-next = { version = "8", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "filter"] }
+ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "filter"] }
 
 [dev-dependencies]
 # Real LINEAR dmabufs for the ignored GPU import tests.

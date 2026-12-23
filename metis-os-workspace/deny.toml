@@ -21,7 +21,7 @@ unmaintained = "all"
 unsound = "all"
 ignore = [
     # Unmaintained proc-macro (build-time only). Still pulled by pixman 0.2.1 at
-    # Smithay HEAD (ac5991e, 2026-12-18); clears when pixman drops it.
+    # Smithay HEAD (907cdaa, 2026-12-22); clears when pixman drops it.
     { id = "RUSTSEC-2024-0436", reason = "paste (build-time) via pixman <- smithay; no upstream fix yet" },
     # opus 0.4 swaps to opusic-sys, which force-bundles a static libopus. Keeping
     # 0.3 links the distro's libopus.so dynamically, so libopus CVE fixes arrive
@@ -84,6 +84,7 @@ allow-wildcard-paths = true
 # Snapshot of Cargo.lock duplicates (2026-10-10). Skip older/extra versions so
 # only the newest of each crate remains under the deny check.
 skip = [
+    { crate = "bindgen@0.72.1", reason = "build-only: libspa-sys (pipewire 0.10); ffmpeg-sys-next 9 on bindgen 0.73" },
     { crate = "downcast-rs@1.2.1", reason = "smithay + wayland-backend; tantivy 0.27 on downcast-rs 2" },
     { crate = "foldhash@0.1.5", reason = "hashbrown stack dual" },
     { crate = "getrandom@0.2.17", reason = "ahash 0.7 (reed-solomon-erasure lru) + ring" },

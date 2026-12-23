@@ -2,17 +2,19 @@
 # Bootstrap Metis from a git clone: install distro deps, then
 # `run-metis.sh --install-session` (release build → /usr/local + greeter entry).
 #
-# Supported: Ubuntu 26.04+, Debian 13 (trixie)+, Arch Linux. NixOS uses the flake.
-# Floor: GTK >= 4.18, gtk4-layer-shell >= 1.0, Rust >= 1.95 (see Cargo.toml rust-version).
+# Supported: Ubuntu 26.04+, Arch Linux. NixOS uses the flake module.
+# Floor: GTK >= 4.22, gtk4-layer-shell >= 1.3, Rust >= 1.95 (see Cargo.toml rust-version).
+# See docs/decisions/platform-floor.md.
 #
 # Usage (from repo root):
-#   ./install.sh
+#   ./install.sh                # deps + release build → /usr/local
+#   ./install.sh --pkg          # build a real distro package (pacman / .deb) and install it
 #   ./install.sh --yes
 #   ./install.sh --deps-only
 #   ./install.sh --with-remote
 #
-# End users who only want a binary install should prefer the metis-desktop .deb
-# (or Arch PKGBUILD / NixOS module) — see docs/PACKAGING.md.
+# End users who only want a binary install should prefer the release packages
+# (metis-desktop .deb / .pkg.tar.zst) or the NixOS flake — see docs/PACKAGING.md.
 
 set -euo pipefail
 
@@ -25,17 +27,21 @@ GTK4_LAYER_SHELL_TAG="${GTK4_LAYER_SHELL_TAG:-v1.3.0}"
 YES=0
 DEPS_ONLY=0
 WITH_REMOTE=0
+AS_PACKAGE=0
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
+  --pkg           Build a distro package from this checkout and install it
+                  (Arch: makepkg → pacman -U; Ubuntu: package-deb.sh → apt install).
+                  Files land in /usr and are removed by the package manager.
   --yes           Noninteractive package install (-y)
   --deps-only     Install deps (+ layer-shell / rust) only; skip --install-session
-  --with-remote   Also install gnome-remote-desktop + FreeRDP client packages
+  --with-remote   Also install gnome-remote-desktop (GRD backend) packages
   -h, --help      Show this help
 
-Supported distros: Ubuntu 26.04+, Debian 13 (trixie)+, Arch Linux.
+Supported distros: Ubuntu 26.04+, Arch Linux.
 NixOS: use the flake module instead (see nix/README.md).
 EOF
 }
@@ -54,6 +60,7 @@ version_ge() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --yes|-y) YES=1 ;;
+    --pkg) AS_PACKAGE=1 ;;
     --deps-only) DEPS_ONLY=1 ;;
     --with-remote) WITH_REMOTE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -69,7 +76,7 @@ done
 resolve_deps_file() {
   local id="${ID:-}"
   local ver="${VERSION_ID:-}"
-  local codename="${VERSION_CODENAME:-}"
+  local like=" ${ID_LIKE:-} "
 
   case "$id" in
     ubuntu)
@@ -77,30 +84,69 @@ resolve_deps_file() {
         echo "$DEPS_DIR/ubuntu-26.04.sh"
       else
         die "unsupported Ubuntu VERSION_ID=${ver:-unknown}; Metis needs Ubuntu 26.04 or newer
-(GTK >= 4.18 and gtk4-layer-shell >= 1.0; Ubuntu 24.04 ships GTK 4.14)."
+(GTK >= 4.22, gtk4-layer-shell >= 1.3, FFmpeg >= 8.0)."
       fi
       ;;
     debian)
-      # Testing/sid have no VERSION_ID; they are newer than trixie.
-      if [[ -n "$ver" ]] && version_ge "$ver" "13"; then
-        echo "$DEPS_DIR/debian-13.sh"
-      elif [[ -z "$ver" && -n "$codename" && ! "$codename" =~ ^(buster|bullseye|bookworm)$ ]]; then
-        echo "$DEPS_DIR/debian-13.sh"
-      else
-        die "unsupported Debian (${ver:-?} / ${codename:-?}); Metis needs Debian 13 (trixie) or newer."
-      fi
+      die "Debian is not supported: Debian 13 ships GTK 4.18 / FFmpeg 7.1, below the Metis floor
+(GTK >= 4.22, gtk4-layer-shell >= 1.3, FFmpeg >= 8.0). Use Ubuntu 26.04+, Arch, or NixOS.
+See docs/decisions/platform-floor.md."
       ;;
-    arch)
+    arch|endeavouros|cachyos|manjaro)
       echo "$DEPS_DIR/arch.sh"
       ;;
     nixos)
-      die "NixOS: install Metis through the flake module (programs.metis), see nix/README.md."
+      die "NixOS: install Metis through the flake module (programs.metis.enable = true), see nix/README.md."
       ;;
     *)
-      die "unsupported distro ID=$id. Supported: Ubuntu 26.04+, Debian 13+, Arch, NixOS (flake).
-See docs/UBUNTU_DEV.md or docs/PACKAGING.md."
+      if [[ "$like" == *" arch "* ]]; then
+        echo "$DEPS_DIR/arch.sh"
+        return
+      fi
+      die "unsupported distro ID=$id. Supported: Ubuntu 26.04+, Arch Linux, NixOS (flake).
+See docs/PACKAGING.md."
       ;;
   esac
+}
+
+# Product version (GitHub tag style 0.1.0.N) from the workspace Cargo version 0.1.N.
+product_version() {
+  local cargo_ver="$1"
+  if [[ "$cargo_ver" =~ ^0\.1\.([0-9]+)$ ]]; then
+    echo "0.1.0.${BASH_REMATCH[1]}"
+  else
+    echo "$cargo_ver"
+  fi
+}
+
+# Arch: build the pacman package from this checkout (no tarball download) and install it.
+install_arch_package() {
+  local version="$1"
+  install_pacman_packages base-devel git
+  local build
+  build="$(mktemp -d -t metis-makepkg.XXXXXX)"
+  cp "$WORKSPACE/packaging/arch/PKGBUILD" "$build/"
+  sed -i "s/^pkgver=.*/pkgver=${version//-/_}/" "$build/PKGBUILD"
+  log "makepkg in $build (source: $REPO_ROOT)…"
+  local flags=(-s -i -f --skipinteg)
+  [[ "$YES" -eq 1 ]] && flags+=(--noconfirm)
+  (cd "$build" && METIS_LOCAL_SRC="$REPO_ROOT" makepkg "${flags[@]}")
+  log "Installed: $(pacman -Q metis-desktop)"
+  log "Package file kept in $build (remove with: sudo pacman -R metis-desktop)"
+}
+
+# Ubuntu: build the .deb with scripts/package-deb.sh and install it through apt.
+install_ubuntu_package() {
+  local version="$1"
+  try_install_apt dpkg-dev fakeroot
+  (cd "$WORKSPACE" && VERSION="$version" DISTRO_SUITE=ubuntu26.04 ./scripts/package-deb.sh)
+  local deb
+  deb="$(ls -t "$WORKSPACE"/dist/metis-desktop_"${version}"-*_*.ubuntu26.04.deb 2>/dev/null | head -n1)"
+  [[ -n "$deb" ]] || die "package-deb.sh finished but no .deb found in $WORKSPACE/dist"
+  local flags=()
+  [[ "$YES" -eq 1 ]] && flags+=(-y)
+  sudo apt-get install "${flags[@]}" "$deb"
+  log "Installed: $(dpkg-query -W -f='${Package} ${Version}' metis-desktop)"
 }
 
 confirm_install() {
@@ -235,11 +281,15 @@ ensure_gtk_floor() {
   local gtk
   gtk="$(pkg-config --modversion gtk4 2>/dev/null || true)"
   [[ -n "$gtk" ]] || die "gtk4 not found via pkg-config (install the GTK 4 development package)"
-  version_ge "$gtk" "4.18" || die "GTK $gtk is too old; Metis needs GTK >= 4.18."
+  version_ge "$gtk" "4.22" || die "GTK $gtk is too old; Metis needs GTK >= 4.22."
   log "GTK: $gtk"
   local layer
   layer="$(pkg-config --modversion gtk4-layer-shell-0 2>/dev/null || true)"
-  version_ge "${layer:-0}" "1.0" || die "gtk4-layer-shell ${layer:-?} is too old; Metis needs >= 1.0."
+  version_ge "${layer:-0}" "1.3" || die "gtk4-layer-shell ${layer:-?} is too old; Metis needs >= 1.3."
+  # libavcodec 62 = FFmpeg 8.0 (Metis Remote encode / Viewer decode).
+  local avcodec
+  avcodec="$(pkg-config --modversion libavcodec 2>/dev/null || true)"
+  version_ge "${avcodec:-0}" "62" || die "libavcodec ${avcodec:-?} is too old; Metis needs FFmpeg >= 8.0 (libavcodec 62)."
 }
 
 warn_mixed_install() {
@@ -286,8 +336,9 @@ log "Deps profile: $(basename "$DEPS_FILE")"
 # shellcheck disable=SC1090
 . "$DEPS_FILE"
 
-case "${ID:-}" in
-  ubuntu|debian)
+PKG_FAMILY="$(basename "$DEPS_FILE" .sh)"
+case "$PKG_FAMILY" in
+  ubuntu-*)
     pkgs=("${METIS_APT_PACKAGES[@]}")
     if [[ "$WITH_REMOTE" -eq 1 ]]; then
       pkgs+=("${METIS_APT_REMOTE[@]}")
@@ -302,7 +353,7 @@ case "${ID:-}" in
     install_pacman_packages "${pkgs[@]}"
     ;;
   *)
-    die "internal: unhandled ID=${ID:-}"
+    die "internal: unhandled deps profile $PKG_FAMILY"
     ;;
 esac
 
@@ -310,6 +361,22 @@ ensure_rust
 ensure_gtk4_layer_shell
 ensure_gtk_floor
 warn_mixed_install
+
+if [[ "$AS_PACKAGE" -eq 1 && "$DEPS_ONLY" -ne 1 ]]; then
+  [[ -n "${METIS_CARGO_VER:-}" ]] || die "could not read the workspace version from Cargo.toml"
+  if [[ -x /usr/local/bin/metis-compositor ]]; then
+    log "WARNING: a from-source /usr/local install exists; the package installs to /usr."
+    log "  Remove the old one first (sudo rm /usr/local/bin/metis-* …) to avoid mixing versions."
+  fi
+  PRODUCT_VER="$(product_version "$METIS_CARGO_VER")"
+  case "$PKG_FAMILY" in
+    arch) install_arch_package "$PRODUCT_VER" ;;
+    ubuntu-*) install_ubuntu_package "$PRODUCT_VER" ;;
+  esac
+  log ""
+  log "Done. Log out and pick **Metis** at the greeter (GDM/SDDM/…)."
+  exit 0
+fi
 
 if [[ "$DEPS_ONLY" -eq 1 ]]; then
   log "Deps-only complete. Build/run with:"
