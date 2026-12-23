@@ -7,6 +7,7 @@ mod rudp_audio;
 mod rudp_mic;
 mod rudp_session;
 mod theme;
+mod video_present;
 
 use std::cell::{Cell, RefCell};
 use std::process::Child;

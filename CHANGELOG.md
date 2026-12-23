@@ -22,8 +22,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   which edits `localconfig.vdf`, keeps your existing options and saves a backup.
   Gamescope profiles now apply to games launched from Steam too, once the game
   uses the wrapper.
+- **Metis Remote picks the best GPU to encode on.** Each GPU is probed once
+  (cached until a driver or FFmpeg update), and the host prefers your codec,
+  then zero-copy on the GPU that draws the desktop, without waking a sleeping
+  discrete GPU on battery. Settings → Metis Remote adds an **Encode GPU**
+  picker (`rudp.json` `encode_gpu`), **Probe GPUs**, and an Encode plan that
+  says which GPU, codec and path the host will use, and why.
 
 ### Changed
+
+- **Metis Remote no longer converts colour on the CPU.** The compositor
+  exports frames as NV12 converted on the GPU. Intel/AMD H.264 now encodes
+  them with zero copies, and NVENC / HEVC / AV1 with one GPU copy instead of
+  CPU swscale. Hardware zero-copy previously never engaged. Falls back to the
+  old path automatically; `METIS_EXPORT_NV12=0` turns it off. The stream
+  format seen by clients is unchanged.
 
 - **Metis Remote: Performance mode is now crash-isolated.** All stream quality
   presets now encode in the separate `metis-encode-probe` worker, so a GPU
@@ -114,6 +127,22 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- **Metis Viewer hardware decode and smoother video.** Intel/AMD (VAAPI)
+  decoding never actually started: the Viewer asked FFmpeg for decoders that
+  don't exist, so it silently fell back to NVIDIA cuvid or software decode. It
+  now uses VAAPI, and decoded frames stay on the GPU: GTK draws them directly,
+  with no download, colour conversion or upload on the CPU. Video decoding
+  moved off the window's main thread, so input and window drawing no longer
+  wait on it, and a slow repaint skips to the newest frame instead of falling
+  behind. NVIDIA and software decode now make two fewer copies per frame. The
+  connection bar shows whether a stream is `zero-copy` or `cpu`; set
+  `METIS_VIEWER_ZEROCOPY=0` to force the CPU path.
+- **Metis Remote streams now declare their colours.** Hosts tag every video
+  stream as sRGB content in BT.601 limited range, and the GPU and CPU colour
+  conversions are locked to that, so third-party players no longer have to
+  guess (guessing the HD default, BT.709, shifted reds and greens). The Viewer
+  follows a stream's tags and treats untagged streams from older hosts the
+  same way. Client contract: `docs/RUDP_CLIENT.md` §5 Colour.
 - **Edge bar hover preview:** window thumbnails now refresh in the background
   instead of on the shell's UI thread, so the dock icon stays clickable while a
   preview is loading. A click also closes the preview immediately. The preview

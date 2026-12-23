@@ -171,6 +171,31 @@ pub struct EncoderInfo {
     pub encoder_name: String,
     pub width: u32,
     pub height: u32,
+    /// Render node a hardware encoder opened on (empty for software).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device: String,
+}
+
+/// How a frame reached the encoder (shown in host logs / status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadPath {
+    /// The GPU encoder read the compositor's buffer directly.
+    ZeroCopy,
+    /// NV12 export copied once into the encoder (no colour conversion).
+    Upload,
+    /// RGB→YUV conversion on the CPU (swscale), then encode / upload.
+    Cpu,
+}
+
+impl UploadPath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZeroCopy => "zero-copy",
+            Self::Upload => "upload",
+            Self::Cpu => "cpu",
+        }
+    }
 }
 
 #[derive(Debug, Error)]

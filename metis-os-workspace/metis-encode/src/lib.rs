@@ -1,11 +1,12 @@
 //! Video encode for Metis Remote (RUDP): hardware (VAAPI / NVENC) plus a CPU
 //! software fallback (`libx264` / Soft AV1).
 //!
-//! Compositor frames arrive as LINEAR dmabufs. Hardware upload prefers Phase 24
-//! **E** zero-copy (DRM_PRIME + VAAPI/CUDA VPP RGB→NV12); on failure it falls
-//! back to `DMA_BUF_IOCTL_SYNC` mmap + swscale + `av_hwframe_transfer_data`.
-//! Soft encode always uses the mmap path. Set `METIS_ENCODE_ZEROCOPY=0` to force
-//! mmap.
+//! Compositor frames arrive as LINEAR dmabufs, either NV12 (already BT.601
+//! limited YUV, the default export) or XRGB. VAAPI imports NV12 as a VA
+//! surface with no copy, and XRGB through `scale_vaapi` where the driver has a
+//! video processor. Everything else maps the dmabuf (`DMA_BUF_IOCTL_SYNC`):
+//! NV12 is uploaded once with no conversion, XRGB goes through swscale first.
+//! Set `METIS_ENCODE_ZEROCOPY=0` to force the mmap path.
 //!
 //! Driver code (libva / CUDA / FFmpeg) can segfault or abort. The compositor
 //! default — every preset, Performance included — is [`open_isolated_encoder`]
@@ -18,6 +19,7 @@
 mod convert;
 mod detect;
 mod ffmpeg_enc;
+mod gpu_probe;
 pub mod ipc;
 mod null;
 mod probe;
@@ -27,23 +29,30 @@ mod types;
 mod worker;
 mod zerocopy;
 mod zerocopy_drm;
-mod zerocopy_nvenc;
 mod zerocopy_vaapi;
+
+pub use convert::{DRM_FORMAT_NV12, NV12_EXPORT_ROW_ALIGN, Nv12ExportLayout};
 
 pub use detect::{
     EncodeAttempt, detect_preferred_backend, encode_candidates, encode_ladder,
     preferred_render_node, resolve_backend,
 };
 pub use ffmpeg_enc::FfmpegHwEncoder;
+pub use gpu_probe::{
+    EncodePlan, GpuDevice, enumerate_gpus, ffmpeg_version, plan_encode, probe_gpu,
+    refresh_encode_gpus,
+};
 pub use null::NullEncoder;
-pub use probe::{codec_ladder, probe_binary_path, probe_encoder_open};
-pub use process::{ProcessEncoder, open_isolated_encoder};
+pub use probe::{codec_ladder, probe_binary_path, probe_encoder_open, probe_vaapi_vpp};
+pub use process::{ProcessEncoder, open_isolated_encoder, open_isolated_encoder_ladder};
 pub use soft_enc::{FfmpegSoftEncoder, soft_av1_encoder_name, soft_h264_encoder_name};
 pub use types::{
     DEFAULT_BITRATE_KBPS, DEFAULT_FPS_HINT, DamageRect, EncodeError, EncodeInput, EncodedPacket,
-    EncoderBackend, EncoderConfig, EncoderInfo, PacketData, RudpCodec,
+    EncoderBackend, EncoderConfig, EncoderInfo, PacketData, RudpCodec, UploadPath,
 };
 pub use worker::run_worker;
+#[doc(hidden)]
+pub use zerocopy_vaapi::probe_vaapi_vpp_in_process;
 
 use std::os::fd::BorrowedFd;
 
@@ -86,21 +95,36 @@ pub trait HwEncoder: Send {
     fn ipc_latency_us(&self) -> Option<u64> {
         None
     }
+    /// How the most recent frame reached the encoder (`None` before the
+    /// first frame or when unknown).
+    fn upload_path(&self) -> Option<UploadPath> {
+        None
+    }
 }
 
 /// Open an encoder **in the calling process** for `cfg` using
-/// `drm_render_node` (e.g. `/dev/dri/renderD128`).
+/// `drm_render_node` (e.g. `/dev/dri/renderD128`) and the vendor
+/// [`encode_ladder`].
 ///
 /// Prefer [`open_isolated_encoder`] from the compositor; in-process encode is
-/// only the `METIS_RUDP_NATIVE_ENCODE=1` escape hatch. Each rung of [`encode_ladder`] is
-/// probed in a child first so an abort on open doesn't lose the fallback
-/// ladder. `Soft` prefers H.264 (`libx264`) then AV1.
+/// only the `METIS_RUDP_NATIVE_ENCODE=1` escape hatch. `Soft` prefers H.264
+/// (`libx264`) then AV1.
 pub fn open_encoder(
     cfg: &EncoderConfig,
     drm_render_node: &str,
 ) -> EncodeResult<Box<dyn HwEncoder>> {
+    open_encoder_ladder(cfg, &encode_ladder(cfg.backend, cfg.codec, drm_render_node))
+}
+
+/// Open the first rung of `ladder` that works (e.g. [`plan_encode`]'s scored
+/// ladder). Each rung is probed in a child first so an abort on open doesn't
+/// lose the rest of the ladder.
+pub fn open_encoder_ladder(
+    cfg: &EncoderConfig,
+    ladder: &[EncodeAttempt],
+) -> EncodeResult<Box<dyn HwEncoder>> {
     let mut attempts: Vec<String> = Vec::new();
-    for rung in encode_ladder(cfg.backend, cfg.codec, drm_render_node) {
+    for rung in ladder {
         let device = rung.device.to_string_lossy();
         let mut try_cfg = cfg.clone();
         try_cfg.backend = rung.backend;

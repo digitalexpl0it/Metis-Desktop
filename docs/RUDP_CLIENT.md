@@ -231,6 +231,29 @@ FEC shards present), demuxing by `stream_id` before decode.
 Deliver complete access units to the decoder (`metis-decode` or equivalent) →
 RGBA for presentation.
 
+### Colour
+
+Every bitstream (H.264/HEVC VUI, AV1 sequence header) is tagged as sRGB
+desktop content in **BT.601 limited-range** YUV:
+
+| Field | CICP value | Meaning |
+|-------|-----------|---------|
+| Colour primaries | 1 | BT.709 / sRGB |
+| Transfer characteristics | 13 | sRGB (IEC 61966-2-1) |
+| Matrix coefficients | 6 | BT.601 (SMPTE 170M) |
+| Range | limited | Y 16–235, Cb/Cr 16–240 |
+
+Convert YUV → RGB with the **BT.601** matrix, not BT.709 (the HD default many
+players assume); using BT.709 visibly shifts reds and greens. Honour the tags
+when present. Hosts before this change sent the same values **untagged**, so
+treat untagged Metis streams as the table above. The pixels are already
+sRGB-encoded, so present them without another transfer conversion.
+
+Hosts may convert RGB → YUV in different places (compositor GPU shader for
+NV12 export, the driver's video processor, or CPU swscale) and may encode on
+any of the host's GPUs; every path produces the same matrix, range and tags,
+4:2:0 chroma, so clients need no changes for it.
+
 ---
 
 ## 6. Audio media
@@ -326,7 +349,7 @@ A client is considered compatible when it can:
 
 - [ ] Complete TOFU + PAM against an enabled Metis Remote host (protocol **v5**; v3–v4 still accepted)
 - [ ] Honour `DesktopLayout` + `SubscribeOutputs`; demux video by `stream_id`
-- [ ] Decode H.264 access units to a visible frame
+- [ ] Decode H.264 access units to a visible frame (BT.601 limited → RGB; §5 Colour)
 - [ ] Send absolute pointer + key events that move/type on an unlocked session
 - [ ] Honour `Reject` / disconnect cleanly; never persist the password
 - [ ] (Optional) Play Opus audio; sync text clipboard both ways

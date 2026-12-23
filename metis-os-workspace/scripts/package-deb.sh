@@ -145,8 +145,9 @@ write_control() {
   esac
   # OCR is a first-class editor feature, not an optional integration.
   depends="${depends}, tesseract-ocr, tesseract-ocr-eng, ffmpeg"
-  # Metis Remote hardware encode (VAAPI) on Intel / AMD.
-  recommends="${recommends}, intel-media-va-driver | i965-va-driver, mesa-va-drivers"
+  # Metis Remote hardware encode (VAAPI) on Intel / AMD; pci.ids names GPUs in
+  # the encode GPU picker (falls back to vendor + PCI id without it).
+  recommends="${recommends}, intel-media-va-driver | i965-va-driver, mesa-va-drivers, pci.ids"
 
   cat >"$STAGE/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}

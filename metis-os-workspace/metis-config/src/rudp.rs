@@ -170,6 +170,13 @@ pub struct RudpConfig {
     /// Preferred codec hint; VAAPI always probes H.264 before HEVC.
     #[serde(default)]
     pub codec: RudpVideoCodec,
+    /// Which GPU encodes: `auto` (scored from the probe cache), `integrated`,
+    /// `discrete`, or a render node path. Omitted from the file while `auto`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::encode_gpus::EncodeGpuPreference::is_auto"
+    )]
+    pub encode_gpu: crate::encode_gpus::EncodeGpuPreference,
     /// Stream quality preset (bitrate / GOP / Performance encode path).
     #[serde(default)]
     pub stream_quality: RudpStreamQuality,
@@ -220,6 +227,7 @@ impl Default for RudpConfig {
             allowed_users: Vec::new(),
             encoder: RudpEncoderBackend::default(),
             codec: RudpVideoCodec::default(),
+            encode_gpu: crate::encode_gpus::EncodeGpuPreference::default(),
             stream_quality: RudpStreamQuality::default(),
             bitrate_kbps: default_bitrate(),
             firewall_applied: false,
@@ -230,10 +238,11 @@ impl Default for RudpConfig {
     }
 }
 
-/// What `Auto` would prefer on this machine (PCI vendor of DRM render nodes).
+/// Vendor-only guess at what `Auto` prefers (PCI vendor of DRM render nodes).
 ///
-/// Used by Settings “Encode plan” so LattePanda / Intel hosts do not read as
-/// “NVENC selected”. Encode open still uses `metis-encode`’s ladder.
+/// Settings' "Encode plan" uses it only until the host has written the probe
+/// cache ([`crate::encode_gpus`]); after that the plan comes from
+/// [`crate::rank_encode_candidates`], the scoring the host itself runs.
 pub fn detect_auto_encoder_backend() -> RudpEncoderBackend {
     if primary_render_node_is_nvidia() {
         RudpEncoderBackend::Nvenc
@@ -645,6 +654,29 @@ mod tests {
         assert!(!cfg.unlock_session_on_auth);
         assert!(!cfg.allow_mic_uplink);
         assert!(cfg.lan_only);
+    }
+
+    #[test]
+    fn encode_gpu_defaults_auto_and_converges() {
+        use crate::encode_gpus::EncodeGpuPreference;
+        // A pre-J5 file has no key: loads as auto and serialises without it,
+        // so a load → save cycle never rewrites an untouched file.
+        let old = r#"{"enabled":true,"port":47990,"codec":"hevc"}"#;
+        let cfg: RudpConfig = serde_json::from_str(old).expect("de");
+        assert_eq!(cfg.encode_gpu, EncodeGpuPreference::Auto);
+        let once = serde_json::to_string(&cfg).expect("ser");
+        assert!(!once.contains("encode_gpu"));
+        let again: RudpConfig = serde_json::from_str(&once).expect("de again");
+        assert_eq!(serde_json::to_string(&again).expect("ser again"), once);
+
+        let picked = RudpConfig {
+            encode_gpu: EncodeGpuPreference::Node("/dev/dri/renderD129".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&picked).expect("ser picked");
+        assert!(json.contains(r#""encode_gpu":"/dev/dri/renderD129""#));
+        let back: RudpConfig = serde_json::from_str(&json).expect("de picked");
+        assert_eq!(back.encode_gpu, picked.encode_gpu);
     }
 
     #[test]

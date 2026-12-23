@@ -1,14 +1,15 @@
 //! FFmpeg VAAPI / NVENC encoder fed from LINEAR compositor dmabufs.
 //!
-//! Upload paths (Phase 24 E):
-//! 1. **Zero-copy (preferred):** DRM_PRIME import + VAAPI `scale_vaapi` / CUDA
-//!    `scale_cuda` RGB→NV12 into the encoder hardware pool.
-//! 2. **Fallback:** `mmap` + `DMA_BUF_IOCTL_SYNC` + swscale NV12 +
-//!    `av_hwframe_transfer_data`.
+//! Upload paths, chosen per frame format (Phase 24 E / J4):
+//! 1. **Zero-copy (VAAPI):** NV12 exports are imported as VA surfaces; XRGB
+//!    exports go through `hwmap` + `scale_vaapi` where the driver has a video
+//!    processor. Each importer opens on first use and latches off on failure.
+//! 2. **Upload:** NV12 is mapped and copied once with
+//!    `av_hwframe_transfer_data` (NVENC; VAAPI without import).
+//! 3. **CPU:** XRGB is mapped, converted with swscale, then uploaded.
 //!
-//! There is deliberately no bare `av_hwframe_map` of a DRM_PRIME frame whose
-//! frames context is derived only from the encoder destination pool (that path
-//! segfaults). Zero-copy uses an owned source DRM_PRIME frames context.
+//! DRM_PRIME frames always live on a DRM device owned by the importer; never
+//! map them through the encoder's destination pool (that path segfaults).
 //!
 //! Used inside the isolated `metis-encode-probe worker`, and in-process only
 //! with `METIS_RUDP_NATIVE_ENCODE=1`.
@@ -21,14 +22,16 @@ use ffmpeg_next::ffi;
 use ffmpeg_next::format::Pixel;
 
 use crate::HwEncoder;
-use crate::convert::{DmabufConverter, check, drain_packets, ensure_ffmpeg, fourcc_to_sw_pixel};
+use crate::convert::{
+    DRM_FORMAT_NV12, DmabufConverter, check, drain_packets, ensure_ffmpeg, fourcc_to_sw_pixel,
+    tag_stream_color_ctx, tag_stream_color_frame, with_mapped_nv12,
+};
 use crate::types::{
     EncodeError, EncodeInput, EncodeResult, EncodedPacket, EncoderBackend, EncoderConfig,
-    EncoderInfo, RudpCodec,
+    EncoderInfo, RudpCodec, UploadPath,
 };
 use crate::zerocopy::{ZerocopyPreference, zerocopy_preference};
-use crate::zerocopy_nvenc::NvencCudaUpload;
-use crate::zerocopy_vaapi::VaapiVppUpload;
+use crate::zerocopy_vaapi::{VaapiNv12Import, VaapiVppUpload};
 
 /// FFmpeg hardware encoder name; `None` for [`EncoderBackend::Soft`] (see `soft_enc`).
 fn encoder_codec_name(backend: EncoderBackend, codec: RudpCodec) -> Option<&'static str> {
@@ -67,10 +70,20 @@ fn bitrate_kbps_to_vaapi_qp(bitrate_kbps: u32) -> i32 {
     }
 }
 
-enum UploadMode {
-    Mmap,
-    VaapiVpp(VaapiVppUpload),
-    NvencCuda(NvencCudaUpload),
+/// Codecs whose VAAPI encoders are known to accept the NV12 export layout as
+/// an imported surface. A layout the driver doesn't expect hangs the video
+/// engine instead of failing cleanly, so HEVC / AV1 take the single-copy
+/// upload until verified on hardware.
+pub(crate) fn nv12_import_verified(codec: RudpCodec) -> bool {
+    codec == RudpCodec::H264
+}
+
+/// Zero-copy importer opened on the first frame that needs it, with a
+/// permanent per-encoder failure latch (one warning, then the mmap path).
+enum Lazy<T> {
+    Untried,
+    Ready(T),
+    Failed,
 }
 
 pub struct FfmpegHwEncoder {
@@ -89,7 +102,14 @@ pub struct FfmpegHwEncoder {
     pending_damage_full: bool,
     pending_damage: Vec<crate::DamageRect>,
     converter: DmabufConverter,
-    upload: UploadMode,
+    /// Render node the encoder device lives on (DRM import device).
+    render_node: CString,
+    /// VAAPI zero-copy allowed (`METIS_ENCODE_ZEROCOPY` and backend).
+    zero_copy: bool,
+    nv12: Lazy<VaapiNv12Import>,
+    vpp: Lazy<VaapiVppUpload>,
+    /// How the last frame reached the encoder.
+    path: Option<UploadPath>,
 }
 
 // Safety: the encoder is owned and used by exactly one thread at a time.
@@ -182,6 +202,7 @@ impl FfmpegHwEncoder {
                     Pixel::VAAPI.into()
                 }
             };
+            tag_stream_color_ctx(ctx);
             (*ctx).hw_device_ctx = ffi::av_buffer_ref(hw_device);
 
             // hw_frames_ctx MUST exist before avcodec_open2 for VAAPI/NVENC.
@@ -261,36 +282,6 @@ impl FfmpegHwEncoder {
                 return Err(EncodeError::Ffmpeg("av_frame/packet alloc failed".into()));
             }
 
-            // Default export fourcc is XRGB8888 → BGR0 / BGRZ.
-            let default_sw = fourcc_to_sw_pixel(0x3432_5258).unwrap_or(Pixel::BGRZ);
-            let upload = match (zerocopy_preference(), backend) {
-                (ZerocopyPreference::Off, _) => UploadMode::Mmap,
-                (ZerocopyPreference::Try, EncoderBackend::Nvenc) => {
-                    match NvencCudaUpload::open(hw_device, hw_frames, width, height, default_sw) {
-                        Ok(z) => UploadMode::NvencCuda(z),
-                        Err(err) => {
-                            tracing::warn!(
-                                %err,
-                                "metis-encode: NVENC zero-copy open failed — mmap fallback"
-                            );
-                            UploadMode::Mmap
-                        }
-                    }
-                }
-                (ZerocopyPreference::Try, _) => {
-                    match VaapiVppUpload::open(hw_device, hw_frames, width, height, default_sw) {
-                        Ok(z) => UploadMode::VaapiVpp(z),
-                        Err(err) => {
-                            tracing::warn!(
-                                %err,
-                                "metis-encode: VAAPI zero-copy open failed — mmap fallback"
-                            );
-                            UploadMode::Mmap
-                        }
-                    }
-                }
-            };
-
             Ok(Self {
                 info: EncoderInfo {
                     backend,
@@ -298,6 +289,7 @@ impl FfmpegHwEncoder {
                     encoder_name: name.to_string(),
                     width: cfg.width,
                     height: cfg.height,
+                    device: drm_render_node.to_string(),
                 },
                 ctx,
                 hw_device,
@@ -311,23 +303,118 @@ impl FfmpegHwEncoder {
                 pending_damage_full: true,
                 pending_damage: Vec::new(),
                 converter: DmabufConverter::new(Pixel::NV12),
-                upload,
+                render_node: device_path,
+                zero_copy: zerocopy_preference() == ZerocopyPreference::Try
+                    && backend != EncoderBackend::Nvenc,
+                nv12: Lazy::Untried,
+                vpp: Lazy::Untried,
+                path: None,
             })
         }
     }
 
-    unsafe fn upload_frame_mmap(&mut self, input: &EncodeInput<'_>) -> EncodeResult<()> {
+    /// CPU path: NV12 exports are mapped and uploaded once (no conversion);
+    /// XRGB goes through swscale first.
+    unsafe fn upload_frame_mmap(&mut self, input: &EncodeInput<'_>) -> EncodeResult<UploadPath> {
+        let (w, h) = (self.info.width, self.info.height);
+        let (hw_frames, hw_frame) = (self.hw_frames, self.hw_frame);
+        // SAFETY: encoder-owned frames / pool.
         unsafe {
-            self.converter
-                .convert(input, self.info.width, self.info.height, self.sw_frame)?;
+            ffi::av_frame_unref(hw_frame);
+            check(ffi::av_hwframe_get_buffer(hw_frames, hw_frame, 0))?;
+        }
+        if input.fourcc == DRM_FORMAT_NV12 {
+            with_mapped_nv12(input, w, h, |sw| {
+                // SAFETY: `sw` views the live mapping; `hw_frame` is ours.
+                check(unsafe { ffi::av_hwframe_transfer_data(hw_frame, sw, 0) })
+            })?;
+            return Ok(UploadPath::Upload);
+        }
+        // SAFETY: encoder-owned staging frame.
+        unsafe {
+            self.converter.convert(input, w, h, self.sw_frame)?;
+            check(ffi::av_hwframe_transfer_data(hw_frame, self.sw_frame, 0))?;
+        }
+        Ok(UploadPath::Cpu)
+    }
 
-            ffi::av_frame_unref(self.hw_frame);
-            check(ffi::av_hwframe_get_buffer(self.hw_frames, self.hw_frame, 0))?;
-            check(ffi::av_hwframe_transfer_data(
-                self.hw_frame,
-                self.sw_frame,
-                0,
-            ))?;
+    /// VAAPI zero-copy for this frame's format, opening the importer on first
+    /// use. `None` when unavailable (latched) so the caller maps instead.
+    unsafe fn upload_frame_zero_copy(&mut self, input: &EncodeInput<'_>) -> Option<UploadPath> {
+        let (pts, key, hw) = (self.pts, self.force_keyframe, self.hw_frame);
+        let (w, h) = (self.info.width, self.info.height);
+        let device = self.hw_device;
+        let node = self.render_node.as_c_str();
+        let result = if input.fourcc == DRM_FORMAT_NV12 {
+            if !nv12_import_verified(self.info.codec) {
+                return None;
+            }
+            if let Lazy::Untried = self.nv12 {
+                // SAFETY: live VAAPI device.
+                self.nv12 = match unsafe { VaapiNv12Import::open(device, node, w, h) } {
+                    Ok(z) => Lazy::Ready(z),
+                    Err(err) => {
+                        tracing::warn!(%err, "metis-encode: VAAPI NV12 import unavailable — mmap upload");
+                        Lazy::Failed
+                    }
+                };
+            }
+            match &mut self.nv12 {
+                // SAFETY: `hw` is encoder-owned.
+                Lazy::Ready(z) => Some(unsafe { z.import(input, hw, pts, key) }),
+                _ => None,
+            }
+        } else {
+            if let Lazy::Untried = self.vpp {
+                let sw = fourcc_to_sw_pixel(input.fourcc).unwrap_or(Pixel::BGRZ);
+                // SAFETY: live VAAPI device.
+                self.vpp = match unsafe { VaapiVppUpload::open(device, node, w, h, sw) } {
+                    Ok(z) => Lazy::Ready(z),
+                    Err(err) => {
+                        tracing::warn!(%err, "metis-encode: VAAPI VPP unavailable — swscale upload");
+                        Lazy::Failed
+                    }
+                };
+            }
+            match &mut self.vpp {
+                // SAFETY: `hw` is encoder-owned.
+                Lazy::Ready(z) => Some(unsafe { z.upload(input, hw, pts, key) }),
+                _ => None,
+            }
+        };
+        match result? {
+            Ok(()) => Some(UploadPath::ZeroCopy),
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    fourcc = format_args!("0x{:08x}", input.fourcc),
+                    "metis-encode: VAAPI zero-copy failed — mmap for this encoder"
+                );
+                if input.fourcc == DRM_FORMAT_NV12 {
+                    self.nv12 = Lazy::Failed;
+                } else {
+                    self.vpp = Lazy::Failed;
+                }
+                None
+            }
+        }
+    }
+
+    /// Get `input` into `hw_frame`: zero-copy when possible, else mmap.
+    unsafe fn upload_frame(&mut self, input: &EncodeInput<'_>) -> EncodeResult<()> {
+        let zero_copy = if self.zero_copy {
+            // SAFETY: forwarded encoder invariants.
+            unsafe { self.upload_frame_zero_copy(input) }
+        } else {
+            None
+        };
+        let path = match zero_copy {
+            Some(p) => p,
+            // SAFETY: forwarded encoder invariants.
+            None => unsafe { self.upload_frame_mmap(input)? },
+        };
+        // SAFETY: `hw_frame` now holds this frame's surface.
+        unsafe {
             (*self.hw_frame).pts = self.pts;
             (*self.hw_frame).pict_type = if self.force_keyframe {
                 ffi::AVPictureType::AV_PICTURE_TYPE_I
@@ -335,40 +422,15 @@ impl FfmpegHwEncoder {
                 ffi::AVPictureType::AV_PICTURE_TYPE_NONE
             };
         }
-        Ok(())
-    }
-
-    /// Upload into `hw_frame` (zero-copy or mmap). On zero-copy submit failure,
-    /// permanently fall back to mmap for this encoder instance.
-    unsafe fn upload_frame(&mut self, input: &EncodeInput<'_>) -> EncodeResult<()> {
-        let pts = self.pts;
-        let key = self.force_keyframe;
-        let hw = self.hw_frame;
-        match &mut self.upload {
-            UploadMode::Mmap => unsafe { self.upload_frame_mmap(input) },
-            UploadMode::VaapiVpp(z) => match unsafe { z.upload(input, hw, pts, key) } {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    tracing::warn!(
-                        %err,
-                        "metis-encode: VAAPI zero-copy upload failed — switching to mmap"
-                    );
-                    self.upload = UploadMode::Mmap;
-                    unsafe { self.upload_frame_mmap(input) }
-                }
-            },
-            UploadMode::NvencCuda(z) => match unsafe { z.upload(input, hw, pts, key) } {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    tracing::warn!(
-                        %err,
-                        "metis-encode: NVENC zero-copy upload failed — switching to mmap"
-                    );
-                    self.upload = UploadMode::Mmap;
-                    unsafe { self.upload_frame_mmap(input) }
-                }
-            },
+        if self.path != Some(path) {
+            tracing::info!(
+                path = path.as_str(),
+                encoder = %self.info.encoder_name,
+                "metis-encode: frame upload path"
+            );
+            self.path = Some(path);
         }
+        Ok(())
     }
 }
 
@@ -380,6 +442,7 @@ impl HwEncoder for FfmpegHwEncoder {
     fn submit(&mut self, frame: &EncodeInput<'_>) -> EncodeResult<()> {
         unsafe {
             self.upload_frame(frame)?;
+            tag_stream_color_frame(self.hw_frame);
             check(ffi::avcodec_send_frame(self.ctx, self.hw_frame))?;
         }
         self.force_keyframe = false;
@@ -414,13 +477,18 @@ impl HwEncoder for FfmpegHwEncoder {
     fn request_keyframe(&mut self) {
         self.force_keyframe = true;
     }
+
+    fn upload_path(&self) -> Option<UploadPath> {
+        self.path
+    }
 }
 
 impl Drop for FfmpegHwEncoder {
     fn drop(&mut self) {
         self.converter.reset();
-        // Drop upload filters before tearing down device/frames they borrow.
-        self.upload = UploadMode::Mmap;
+        // Drop importers before tearing down the device they borrow.
+        self.nv12 = Lazy::Failed;
+        self.vpp = Lazy::Failed;
         unsafe {
             if !self.packet.is_null() {
                 ffi::av_packet_free(&mut self.packet);
@@ -462,5 +530,150 @@ mod tests {
         assert!(low > medium);
         assert!(medium > high);
         assert!(high > performance);
+    }
+
+    use crate::convert::color_check::{TestBuffer, encode_frame, red_nv12, red_xrgb};
+
+    /// What to feed the encoder in a hardware colour check.
+    #[derive(Clone, Copy)]
+    enum Input {
+        Xrgb,
+        Nv12Gbm,
+    }
+
+    /// Encode red through `backend`/`codec`, decode it back, check tags + Y
+    /// and that the frame took `want` (skips when the encoder is missing).
+    fn hw_color_check(backend: EncoderBackend, codec: RudpCodec, input: Input, want: UploadPath) {
+        const W: u32 = 250;
+        const H: u32 = 200;
+        let cfg = EncoderConfig {
+            backend,
+            codec,
+            width: W,
+            height: H,
+            fps_hint: 30,
+            bitrate_kbps: 8_000,
+            gop_secs: 1,
+        };
+        let node = crate::detect::preferred_render_node("/dev/dri/renderD128", backend);
+        let node = node.to_string_lossy().into_owned();
+        let mut enc = match FfmpegHwEncoder::open(&cfg, &node) {
+            Ok(enc) => enc,
+            Err(err) => {
+                eprintln!("skipped: {backend:?} {codec:?} unavailable: {err}");
+                return;
+            }
+        };
+        // The export lives on the compositor's GPU; on this test that is the
+        // integrated (non-NVIDIA) node when there is one.
+        let export_node = crate::detect::preferred_render_node(&node, EncoderBackend::Vaapi);
+        let export_node = export_node.to_string_lossy().into_owned();
+        let frame = match input {
+            Input::Xrgb => red_xrgb(W, H),
+            Input::Nv12Gbm => red_nv12(W, H, TestBuffer::Gbm(&export_node)),
+        };
+        encode_frame(&mut enc, W, H, &frame).assert_stream_tags();
+        assert_eq!(
+            enc.upload_path(),
+            Some(want),
+            "{backend:?} {codec:?} upload path"
+        );
+        eprintln!("ok: {backend:?} {codec:?} on {node} via {}", want.as_str());
+    }
+
+    /// Needs a VAAPI GPU: `cargo test -p metis-encode -- --ignored hw_color --nocapture`.
+    #[test]
+    #[ignore = "needs a VAAPI GPU"]
+    fn vaapi_hw_color_tags() {
+        hw_color_check(
+            EncoderBackend::Vaapi,
+            RudpCodec::H264,
+            Input::Xrgb,
+            UploadPath::Cpu,
+        );
+        hw_color_check(
+            EncoderBackend::Vaapi,
+            RudpCodec::Hevc,
+            Input::Xrgb,
+            UploadPath::Cpu,
+        );
+    }
+
+    /// NV12 export imported as a VA surface (H.264: no copy, no video
+    /// processor); HEVC takes the single-copy upload until verified.
+    #[test]
+    #[ignore = "needs a VAAPI GPU"]
+    fn vaapi_hw_color_nv12_zero_copy() {
+        hw_color_check(
+            EncoderBackend::Vaapi,
+            RudpCodec::H264,
+            Input::Nv12Gbm,
+            UploadPath::ZeroCopy,
+        );
+        hw_color_check(
+            EncoderBackend::Vaapi,
+            RudpCodec::Hevc,
+            Input::Nv12Gbm,
+            UploadPath::Upload,
+        );
+    }
+
+    #[test]
+    fn nv12_export_layout_pads_to_macroblocks() {
+        let l = crate::Nv12ExportLayout::new(1366, 768);
+        assert_eq!((l.surface_width, l.surface_height), (1376, 768));
+        assert_eq!((l.uv_width, l.uv_height), (688, 384));
+        assert_eq!(l.buffer_height, 768 + 384);
+        let l = crate::Nv12ExportLayout::new(1920, 1080);
+        assert_eq!((l.surface_width, l.surface_height), (1920, 1088));
+        assert_eq!(l.uv_offset(2048), 2048 * 1088);
+        assert_eq!(l.required_len(2048, 2048 * 1088), 2048 * (1088 + 544));
+        let l = crate::Nv12ExportLayout::new(2560, 1080);
+        assert_eq!((l.surface_width, l.surface_height), (2560, 1088));
+        assert_eq!((l.uv_width, l.uv_height), (1280, 544));
+        let l = crate::Nv12ExportLayout::new(3840, 2160);
+        assert_eq!((l.surface_width, l.surface_height), (3840, 2160));
+        assert_eq!(l.buffer_height, 2160 + 1080);
+        let l = crate::Nv12ExportLayout::new(1, 1);
+        assert_eq!(
+            (l.surface_width, l.surface_height, l.uv_height),
+            (16, 16, 8)
+        );
+    }
+
+    /// Needs an NVIDIA GPU: `cargo test -p metis-encode -- --ignored hw_color --nocapture`.
+    #[test]
+    #[ignore = "needs an NVENC GPU"]
+    fn nvenc_hw_color_tags() {
+        hw_color_check(
+            EncoderBackend::Nvenc,
+            RudpCodec::H264,
+            Input::Xrgb,
+            UploadPath::Cpu,
+        );
+        hw_color_check(
+            EncoderBackend::Nvenc,
+            RudpCodec::Hevc,
+            Input::Xrgb,
+            UploadPath::Cpu,
+        );
+    }
+
+    /// NV12 export uploaded once to CUDA (no swscale).
+    #[test]
+    #[ignore = "needs an NVENC GPU"]
+    fn nvenc_hw_color_nv12_upload() {
+        hw_color_check(
+            EncoderBackend::Nvenc,
+            RudpCodec::H264,
+            Input::Nv12Gbm,
+            UploadPath::Upload,
+        );
+        hw_color_check(
+            EncoderBackend::Nvenc,
+            RudpCodec::Hevc,
+            Input::Nv12Gbm,
+            UploadPath::Upload,
+        );
     }
 }

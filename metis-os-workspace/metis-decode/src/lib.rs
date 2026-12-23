@@ -1,28 +1,47 @@
 //! Video decode for Metis Remote (RUDP).
 //!
-//! Decodes H.264 / HEVC / AV1 access units into packed RGBA8 frames via system
-//! FFmpeg. [`open_decoder`] tries VAAPI → NVDEC/cuvid → software;
+//! Decodes H.264 / HEVC / AV1 access units via system FFmpeg.
+//! [`open_decoder`] tries VAAPI → NVDEC/cuvid → software;
 //! [`open_decoder_prefer_nvdec`] puts NVDEC first when an NVIDIA GPU is present
-//! (Phase 24 J / Performance). Hardware surfaces are always downloaded to CPU
-//! RGBA for GTK (`MemoryTexture`); dmabuf/GL present is deferred.
+//! (Phase 24 J / Performance).
+//!
+//! Output is a [`DecodedFrame`]: with [`VideoDecoder::set_zero_copy`], VAAPI
+//! surfaces are exported as NV12 / P010 dmabufs the presenter imports without
+//! a CPU round-trip; everything else (NVDEC, software, export failure) is
+//! converted once into a pooled RGBA buffer.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod detect;
+mod drm;
 mod ffmpeg_dec;
 mod ffmpeg_hw;
+mod rgba;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 mod types;
 
 pub use detect::{decode_candidates, decode_candidates_prefer_nvdec, has_nvidia_render_node};
+pub use drm::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
 pub use ffmpeg_dec::FfmpegSoftDecoder;
 pub use ffmpeg_hw::FfmpegHwDecoder;
-pub use types::{DecodeError, DecodeResult, DecodedFrame, DecoderBackend, DecoderInfo, RudpCodec};
+pub use types::{
+    ColorInfo, DecodeError, DecodeResult, DecodedFrame, DecoderBackend, DecoderInfo, DmabufFrame,
+    DmabufPlane, RgbaBuffer, RgbaFrame, RudpCodec,
+};
 
 use std::path::PathBuf;
 
-/// Video decoder: push compressed AUs, pull RGBA frames.
+/// Video decoder: push compressed AUs, pull decoded frames.
 pub trait VideoDecoder: Send {
     fn info(&self) -> &DecoderInfo;
+    /// Ask for dmabuf output where the backend supports it (VAAPI); others
+    /// ignore it. The decoder may still fall back to RGBA on its own.
+    fn set_zero_copy(&mut self, _enabled: bool) {}
+    /// Whether frames are currently exported as dmabufs.
+    fn zero_copy(&self) -> bool {
+        false
+    }
     /// Feed one access unit. Returns the latest fully decoded frame, if any.
     fn push_au(&mut self, data: &[u8]) -> DecodeResult<Option<DecodedFrame>>;
     /// Flush delayed frames (end of stream).
@@ -125,10 +144,8 @@ fn open_from_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
+    use crate::testing::encode_tiny_h264;
     use std::sync::Once;
-
-    use ffmpeg_next::ffi;
 
     static INIT: Once = Once::new();
 
@@ -161,19 +178,64 @@ mod tests {
 
         let mut dec = open_decoder_with(DecoderBackend::Soft, RudpCodec::H264, 16, 16)
             .expect("open h264 decoder");
+        // Zero-copy is a no-op for software decode.
+        dec.set_zero_copy(true);
+        assert!(!dec.zero_copy());
+        let mut decode = || {
+            dec.push_au(&au)
+                .expect("push")
+                .or_else(|| {
+                    // Some builds need a flush / second push to emit.
+                    dec.flush().ok().and_then(|mut v| v.pop())
+                })
+                .expect("decoded frame")
+        };
+        let DecodedFrame::Rgba(frame) = decode() else {
+            panic!("software decode must produce RGBA");
+        };
+        assert_eq!(frame.width, 16);
+        assert_eq!(frame.height, 16);
+        assert_eq!(frame.data.len(), 16 * 16 * 4);
+        // Non-zero pixels (green-ish solid).
+        assert!(frame.data.iter().any(|&b| b > 0));
+    }
+
+    /// VAAPI dmabuf export end to end. Needs a VAAPI GPU + libx264:
+    /// `cargo test -p metis-decode -- --ignored vaapi_dmabuf --nocapture`.
+    #[test]
+    #[ignore = "needs a VAAPI render node"]
+    fn vaapi_dmabuf_export() {
+        ensure_ffmpeg();
+        let au = encode_tiny_h264().expect("libx264");
+        let mut dec = open_decoder_with(DecoderBackend::Vaapi, RudpCodec::H264, 16, 16)
+            .expect("vaapi h264 open");
+        dec.set_zero_copy(true);
+        assert!(dec.zero_copy());
         let frame = dec
             .push_au(&au)
             .expect("push")
-            .or_else(|| {
-                // Some builds need a flush / second push to emit.
-                dec.flush().ok().and_then(|mut v| v.pop())
-            })
+            .or_else(|| dec.flush().ok().and_then(|mut v| v.pop()))
             .expect("decoded frame");
-        assert_eq!(frame.width, 16);
-        assert_eq!(frame.height, 16);
-        assert_eq!(frame.rgba.len(), 16 * 16 * 4);
-        // Non-zero pixels (green-ish solid).
-        assert!(frame.rgba.iter().any(|&b| b > 0));
+        let DecodedFrame::Dmabuf(f) = frame else {
+            panic!("expected dmabuf, got {frame:?}");
+        };
+        eprintln!("{f:?}");
+        assert_eq!(f.planes().len(), 2);
+        assert!(f.fourcc == DRM_FORMAT_NV12 || f.fourcc == DRM_FORMAT_P010);
+        assert_eq!((f.width, f.height), (16, 16));
+        assert_eq!(f.color, ColorInfo::METIS_REMOTE);
+
+        // Zero-copy off: same decoder downloads into exact-size RGBA.
+        dec.set_zero_copy(false);
+        let frame = dec
+            .push_au(&au)
+            .expect("push")
+            .or_else(|| dec.flush().ok().and_then(|mut v| v.pop()))
+            .expect("decoded frame");
+        let DecodedFrame::Rgba(rgba) = frame else {
+            panic!("expected RGBA download, got {frame:?}");
+        };
+        assert_eq!(rgba.data.len(), 16 * 16 * 4);
     }
 
     /// Auto ladder must still yield a usable decoder (soft last).
@@ -182,115 +244,5 @@ mod tests {
         ensure_ffmpeg();
         let dec = open_decoder(RudpCodec::H264, 64, 64).expect("auto open");
         assert!(!dec.info().decoder_name.is_empty());
-    }
-
-    fn encode_tiny_h264() -> Option<Vec<u8>> {
-        unsafe {
-            let name = std::ffi::CString::new("libx264").ok()?;
-            let codec = ffi::avcodec_find_encoder_by_name(name.as_ptr());
-            if codec.is_null() {
-                return None;
-            }
-            let ctx = ffi::avcodec_alloc_context3(codec);
-            if ctx.is_null() {
-                return None;
-            }
-            (*ctx).width = 16;
-            (*ctx).height = 16;
-            (*ctx).time_base = ffi::AVRational { num: 1, den: 30 };
-            (*ctx).framerate = ffi::AVRational { num: 30, den: 1 };
-            (*ctx).pix_fmt = ffi::AVPixelFormat::AV_PIX_FMT_YUV420P;
-            (*ctx).gop_size = 1;
-            (*ctx).max_b_frames = 0;
-            (*ctx).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-
-            let mut opts: *mut ffi::AVDictionary = ptr::null_mut();
-            let k = std::ffi::CString::new("preset").ok()?;
-            let v = std::ffi::CString::new("ultrafast").ok()?;
-            ffi::av_dict_set(&mut opts, k.as_ptr(), v.as_ptr(), 0);
-            let k2 = std::ffi::CString::new("tune").ok()?;
-            let v2 = std::ffi::CString::new("zerolatency").ok()?;
-            ffi::av_dict_set(&mut opts, k2.as_ptr(), v2.as_ptr(), 0);
-
-            if ffi::avcodec_open2(ctx, codec, &mut opts) < 0 {
-                ffi::av_dict_free(&mut opts);
-                ffi::avcodec_free_context(&mut (ctx as *mut _));
-                return None;
-            }
-            ffi::av_dict_free(&mut opts);
-
-            let frame = ffi::av_frame_alloc();
-            let packet = ffi::av_packet_alloc();
-            if frame.is_null() || packet.is_null() {
-                if !frame.is_null() {
-                    ffi::av_frame_free(&mut (frame as *mut _));
-                }
-                if !packet.is_null() {
-                    ffi::av_packet_free(&mut (packet as *mut _));
-                }
-                ffi::avcodec_free_context(&mut (ctx as *mut _));
-                return None;
-            }
-            (*frame).format = (*ctx).pix_fmt as i32;
-            (*frame).width = 16;
-            (*frame).height = 16;
-            if ffi::av_frame_get_buffer(frame, 32) < 0 {
-                ffi::av_frame_free(&mut (frame as *mut _));
-                ffi::av_packet_free(&mut (packet as *mut _));
-                ffi::avcodec_free_context(&mut (ctx as *mut _));
-                return None;
-            }
-            if ffi::av_frame_make_writable(frame) < 0 {
-                ffi::av_frame_free(&mut (frame as *mut _));
-                ffi::av_packet_free(&mut (packet as *mut _));
-                ffi::avcodec_free_context(&mut (ctx as *mut _));
-                return None;
-            }
-
-            // Y=plane0 solid mid, U/V=128 → roughly green-grey.
-            let y_size = ((*frame).linesize[0] * 16) as usize;
-            ptr::write_bytes((*frame).data[0], 180, y_size);
-            let uv_h = 8;
-            let u_size = ((*frame).linesize[1] * uv_h) as usize;
-            let v_size = ((*frame).linesize[2] * uv_h) as usize;
-            ptr::write_bytes((*frame).data[1], 64, u_size);
-            ptr::write_bytes((*frame).data[2], 64, v_size);
-            (*frame).pts = 0;
-
-            if ffi::avcodec_send_frame(ctx, frame) < 0 {
-                ffi::av_frame_free(&mut (frame as *mut _));
-                ffi::av_packet_free(&mut (packet as *mut _));
-                ffi::avcodec_free_context(&mut (ctx as *mut _));
-                return None;
-            }
-            // Flush encoder.
-            let _ = ffi::avcodec_send_frame(ctx, ptr::null());
-
-            let mut out = Vec::new();
-            // Prepend extradata (SPS/PPS) when GLOBAL_HEADER is set.
-            if (*ctx).extradata_size > 0 && !(*ctx).extradata.is_null() {
-                let n = (*ctx).extradata_size as usize;
-                let slice = std::slice::from_raw_parts((*ctx).extradata, n);
-                out.extend_from_slice(slice);
-            }
-            loop {
-                let ret = ffi::avcodec_receive_packet(ctx, packet);
-                if ret == ffi::AVERROR(ffi::EAGAIN) || ret == ffi::AVERROR_EOF {
-                    break;
-                }
-                if ret < 0 {
-                    break;
-                }
-                let size = (*packet).size as usize;
-                let data = std::slice::from_raw_parts((*packet).data, size);
-                out.extend_from_slice(data);
-                ffi::av_packet_unref(packet);
-            }
-
-            ffi::av_frame_free(&mut (frame as *mut _));
-            ffi::av_packet_free(&mut (packet as *mut _));
-            ffi::avcodec_free_context(&mut (ctx as *mut _));
-            if out.is_empty() { None } else { Some(out) }
-        }
     }
 }

@@ -17,7 +17,7 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use metis_config::{RudpStreamQuality, ViewerPlacement};
-use metis_decode::{DecoderInfo, RudpCodec, open_decoder, open_decoder_prefer_nvdec};
+use metis_decode::RudpCodec;
 use metis_i18n::tr;
 use metis_protocol::{
     RUDP_MAX_SUBSCRIBED_OUTPUTS, RudpControlMsg, RudpMonitorInfo, truncate_clipboard_text,
@@ -27,6 +27,8 @@ use metis_rudp_client::{
     pin_host, resolve_host_port,
 };
 use zeroize::Zeroize;
+
+use crate::video_present::{DecodeCmd, DecoderStatus, PresentPath, Presenter, VideoPipe};
 
 /// Which host monitors a Viewer session streams (one window per stream).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -562,39 +564,6 @@ fn decoder_codec(name: &str) -> RudpCodec {
     }
 }
 
-/// Phase 24 J: reopen when the host wire codec or negotiated size changes
-/// (Soft emergency H.264 / ladder fallback must not keep a stale decoder).
-fn decoder_needs_reopen(
-    info: &DecoderInfo,
-    want_codec: RudpCodec,
-    video_w: u32,
-    video_h: u32,
-) -> bool {
-    if info.codec != want_codec {
-        return true;
-    }
-    if video_w == 0 || video_h == 0 {
-        return false;
-    }
-    info.width != video_w || info.height != video_h
-}
-
-/// Performance prefers NVDEC when an NVIDIA GPU is present; other qualities
-/// keep VAAPI-first Auto.
-fn open_decoder_for_quality(
-    quality: RudpStreamQuality,
-    codec: RudpCodec,
-    width: u32,
-    height: u32,
-) -> Option<Box<dyn metis_decode::VideoDecoder>> {
-    let opened = if quality == RudpStreamQuality::Performance {
-        open_decoder_prefer_nvdec(codec, width, height)
-    } else {
-        open_decoder(codec, width, height)
-    };
-    opened.ok()
-}
-
 /// Peek strip height used for CSS slide + top-edge hit test.
 const CONN_BAR_PEEK_PX: f64 = 8.0;
 const CONN_BAR_HIDE_MS: u64 = 1500;
@@ -618,11 +587,15 @@ struct StreamWindow {
     pointer_over_bar: Cell<bool>,
     video_size: Cell<(u32, u32)>,
     last_pos: Cell<(f64, f64)>,
-    decoder: RefCell<Option<Box<dyn metis_decode::VideoDecoder>>>,
+    /// Decode thread for this stream (spawned on first `VideoReady`).
+    video: RefCell<Option<VideoPipe>>,
+    presenter: RefCell<Presenter>,
     /// Base status (size · codec · decoder) without latency suffix.
     status_base: RefCell<String>,
-    /// Last access-unit decode+present (µs) for the connection-bar latency HUD.
+    /// Last access-unit decode (µs) for the connection-bar latency HUD.
     last_decode_us: Cell<u64>,
+    /// How the last frame reached the screen (HUD).
+    present_path: Cell<Option<PresentPath>>,
 }
 
 impl StreamWindow {
@@ -634,10 +607,34 @@ impl StreamWindow {
     fn refresh_status_hud(&self) {
         let base = self.status_base.borrow();
         let us = self.last_decode_us.get();
-        if us == 0 || base.is_empty() {
-            self.bar_status.set_text(base.as_str());
-        } else {
-            self.bar_status.set_text(&format!("{base} · decode {us}µs"));
+        match self.present_path.get() {
+            Some(path) if us != 0 && !base.is_empty() => self
+                .bar_status
+                .set_text(&format!("{base} · decode {us}µs · {}", path.label())),
+            _ => self.bar_status.set_text(base.as_str()),
+        }
+    }
+
+    /// Show a decoded frame and update the latency HUD.
+    fn present(&self, frame: crate::video_present::PresentFrame, hud: bool) {
+        let (w, h) = (frame.frame.width(), frame.frame.height());
+        let path = self
+            .presenter
+            .borrow_mut()
+            .present(&self.picture, frame.frame);
+        if self.presenter.borrow_mut().take_disable_notice()
+            && let Some(pipe) = self.video.borrow().as_ref()
+        {
+            pipe.send(DecodeCmd::DisableZeroCopy);
+        }
+        let Some(path) = path else {
+            return;
+        };
+        self.video_size.set((w, h));
+        self.last_decode_us.set(frame.decode_us);
+        self.present_path.set(Some(path));
+        if hud {
+            self.refresh_status_hud();
         }
     }
 
@@ -768,13 +765,12 @@ impl SessionUi {
             };
             for _ in 0..32 {
                 match rx.try_recv() {
-                    Ok(ToGtk::Event(ev)) => {
-                        if matches!(ev, SessionEvent::Disconnected) {
-                            ui.finish(&tr("Disconnected"));
-                        } else if !ui.finished.get() {
-                            ui.handle_event(&ev);
-                        }
-                    }
+                    Ok(ToGtk::Event(ev)) => match ev {
+                        SessionEvent::Disconnected => ui.finish(&tr("Disconnected")),
+                        _ if ui.finished.get() => {}
+                        SessionEvent::AccessUnit(au) => ui.on_access_unit(au),
+                        ev => ui.handle_event(&ev),
+                    },
                     Ok(_) => {}
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -828,6 +824,8 @@ impl SessionUi {
         metis_config::clear_viewer_pending_placement();
         let _ = self.worker_tx.send(ToWorker::Shutdown);
         for sw in self.windows.borrow().iter() {
+            // Stop the decode thread and release its GPU decoder.
+            sw.video.borrow_mut().take();
             sw.waiting.set_visible(false);
             sw.set_status(status);
         }
@@ -1046,6 +1044,7 @@ impl SessionUi {
     }
 
     fn on_window_closed(self: &Rc<Self>, sw: &Rc<StreamWindow>) {
+        sw.video.borrow_mut().take();
         let output = sw.output_id.borrow().clone();
         self.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, sw));
         if self.windows.borrow().is_empty() {
@@ -1180,9 +1179,11 @@ impl SessionUi {
             pointer_over_bar: Cell::new(false),
             video_size: Cell::new((0, 0)),
             last_pos: Cell::new((0.0, 0.0)),
-            decoder: RefCell::new(None),
+            video: RefCell::new(None),
+            presenter: RefCell::new(Presenter::new()),
             status_base: RefCell::new(String::new()),
             last_decode_us: Cell::new(0),
+            present_path: Cell::new(None),
         });
         sw.set_bar_revealed(self.bar_revealed.get());
         self.windows.borrow_mut().push(Rc::clone(&sw));
@@ -1566,7 +1567,8 @@ impl SessionUi {
                     self.apply_stream_quality_ui(q);
                 }
             }
-            SessionEvent::AccessUnit(au) => self.on_access_unit(au),
+            // Dispatched by value in the session poller (no AU copy).
+            SessionEvent::AccessUnit(_) => {}
             SessionEvent::Disconnected => self.finish(&tr("Disconnected")),
         }
     }
@@ -1604,35 +1606,13 @@ impl SessionUi {
         self.applying_quality.set(false);
     }
 
-    /// Drop and reopen every stream decoder with the current quality ladder.
+    /// Reopen every stream decoder with the current quality ladder.
     fn reopen_live_decoders(&self) {
         let quality = self.stream_quality.get();
         for sw in self.windows.borrow().iter() {
-            let (w, h) = sw.video_size.get();
-            if w == 0 || h == 0 {
-                continue;
+            if let Some(pipe) = sw.video.borrow().as_ref() {
+                pipe.send(DecodeCmd::Reopen { quality });
             }
-            let Some(codec) = sw.decoder.borrow().as_ref().map(|d| d.info().codec) else {
-                continue;
-            };
-            let Some(dec) = open_decoder_for_quality(quality, codec, w, h) else {
-                *sw.decoder.borrow_mut() = None;
-                continue;
-            };
-            if !self.pointer_locked.get() {
-                let output = sw.output_id.borrow();
-                let status = if self.layout.borrow().len() >= 2 && !output.is_empty() {
-                    format!("{output} · ")
-                } else {
-                    String::new()
-                };
-                sw.set_status(&format!(
-                    "{status}{w}×{h} {} · {}",
-                    codec.as_str(),
-                    dec.info().decoder_name
-                ));
-            }
-            *sw.decoder.borrow_mut() = Some(dec);
         }
     }
 
@@ -1714,72 +1694,92 @@ impl SessionUi {
         sw.video_size.set((width, height));
         sw.waiting.set_visible(false);
 
-        let codec_label = codec.to_string();
-        let status = if self.layout.borrow().len() >= 2 && !output_id.is_empty() {
-            format!("{output_id} · ")
-        } else {
-            String::new()
-        };
-        let opened = open_decoder_for_quality(
-            self.stream_quality.get(),
-            decoder_codec(codec),
-            width,
-            height,
-        );
-        match opened {
-            Some(dec) => {
-                if !self.pointer_locked.get() {
-                    sw.set_status(&format!(
-                        "{status}{width}×{height} {codec_label} · {}",
-                        dec.info().decoder_name
-                    ));
-                }
-                *sw.decoder.borrow_mut() = Some(dec);
-            }
-            None => {
-                *sw.decoder.borrow_mut() = None;
-                sw.set_status(&format!("{status}{width}×{height} {codec_label}"));
-            }
+        if !self.pointer_locked.get() {
+            sw.set_status(&format!(
+                "{}{width}×{height} {codec}",
+                self.status_prefix(output_id)
+            ));
+        }
+        if sw.video.borrow().is_none() {
+            self.start_video(&sw);
+        }
+        if let Some(pipe) = sw.video.borrow().as_ref() {
+            pipe.send(DecodeCmd::Configure {
+                codec: decoder_codec(codec),
+                width,
+                height,
+                quality: self.stream_quality.get(),
+            });
         }
     }
 
-    fn on_access_unit(&self, au: &metis_rudp_client::AccessUnitEvent) {
+    /// `"DP-1 · "` when several host monitors exist, else empty.
+    fn status_prefix(&self, output_id: &str) -> String {
+        if self.layout.borrow().len() >= 2 && !output_id.is_empty() {
+            format!("{output_id} · ")
+        } else {
+            String::new()
+        }
+    }
+
+    /// Spawn the stream's decode thread and the GTK task presenting its frames.
+    fn start_video(self: &Rc<Self>, sw: &Rc<StreamWindow>) {
+        let zero_copy = sw.presenter.borrow().zero_copy_enabled();
+        let pipe = match VideoPipe::spawn(zero_copy) {
+            Ok(pipe) => pipe,
+            Err(err) => {
+                tracing::error!(%err, "metis-viewer: could not start decode thread");
+                sw.set_status(&tr("Video decoder unavailable"));
+                return;
+            }
+        };
+        let slot = pipe.slot();
+        *sw.video.borrow_mut() = Some(pipe);
+        let ui = Rc::downgrade(self);
+        let sw = Rc::downgrade(sw);
+        glib::spawn_future_local(async move {
+            loop {
+                slot.changed().await;
+                let took = slot.take();
+                if took.closed {
+                    break;
+                }
+                let (Some(ui), Some(sw)) = (ui.upgrade(), sw.upgrade()) else {
+                    break;
+                };
+                if let Some(status) = took.status {
+                    ui.on_decoder_status(&sw, &status);
+                }
+                if let Some(frame) = took.frame {
+                    sw.present(frame, !ui.pointer_locked.get());
+                }
+            }
+        });
+    }
+
+    fn on_decoder_status(&self, sw: &StreamWindow, st: &DecoderStatus) {
+        if self.pointer_locked.get() || self.finished.get() {
+            return;
+        }
+        let prefix = self.status_prefix(&sw.output_id.borrow());
+        let (w, h, codec) = (st.width, st.height, st.codec.as_str());
+        sw.set_status(&match &st.decoder {
+            Some(name) => format!("{prefix}{w}×{h} {codec} · {name}"),
+            None => format!("{prefix}{w}×{h} {codec} · {}", tr("no decoder")),
+        });
+    }
+
+    /// Hand an access unit to its stream's decode thread (no copy).
+    fn on_access_unit(&self, au: metis_rudp_client::AccessUnitEvent) {
         // VideoReady for this stream hasn't arrived (or its window was closed).
         let Some(sw) = self.window_for_stream(au.stream_id) else {
             return;
         };
-        let want = decoder_codec(&au.codec);
-        let (w, h) = sw.video_size.get();
-        if w == 0 {
-            return;
-        }
-        let quality = self.stream_quality.get();
-        let mut slot = sw.decoder.borrow_mut();
-        let reopen = match slot.as_ref() {
-            None => true,
-            Some(dec) => decoder_needs_reopen(dec.info(), want, w, h),
-        };
-        if reopen {
-            let Some(d) = open_decoder_for_quality(quality, want, w, h) else {
-                *slot = None;
-                return;
-            };
-            if !self.pointer_locked.get() {
-                sw.set_status(&format!("{w}×{h} {} · {}", au.codec, d.info().decoder_name));
-            }
-            *slot = Some(d);
-        }
-        if let Some(dec) = slot.as_mut() {
-            let t0 = std::time::Instant::now();
-            if let Ok(Some(frame)) = dec.push_au(&au.data) {
-                sw.video_size.set((frame.width, frame.height));
-                present_rgba(&sw.picture, &frame.rgba, frame.width, frame.height);
-                sw.last_decode_us
-                    .set(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX));
-                if !self.pointer_locked.get() {
-                    sw.refresh_status_hud();
-                }
-            }
+        if let Some(pipe) = sw.video.borrow().as_ref() {
+            pipe.send(DecodeCmd::Au {
+                codec: decoder_codec(&au.codec),
+                data: au.data,
+            });
         }
     }
 }
@@ -1855,19 +1855,6 @@ fn attach_dedicated_tips_overlay(overlay: &gtk::Overlay) {
             }
         }
     });
-}
-
-fn present_rgba(picture: &gtk::Picture, rgba: &[u8], width: u32, height: u32) {
-    let stride = (width * 4) as usize;
-    let bytes = glib::Bytes::from(rgba);
-    let texture = gdk::MemoryTexture::new(
-        width as i32,
-        height as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        stride,
-    );
-    picture.set_paintable(Some(&texture));
 }
 
 fn map_gdk_button(btn: u32) -> u32 {
@@ -2073,30 +2060,6 @@ fn viewer_quality_from_index(idx: u32) -> RudpStreamQuality {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_info(codec: RudpCodec, w: u32, h: u32) -> DecoderInfo {
-        DecoderInfo {
-            backend: metis_decode::DecoderBackend::Soft,
-            codec,
-            decoder_name: "h264".into(),
-            width: w,
-            height: h,
-        }
-    }
-
-    #[test]
-    fn decoder_reopens_on_codec_flip() {
-        let info = sample_info(RudpCodec::Hevc, 1920, 1080);
-        assert!(decoder_needs_reopen(&info, RudpCodec::H264, 1920, 1080));
-        assert!(!decoder_needs_reopen(&info, RudpCodec::Hevc, 1920, 1080));
-    }
-
-    #[test]
-    fn decoder_reopens_on_size_change() {
-        let info = sample_info(RudpCodec::H264, 1280, 720);
-        assert!(decoder_needs_reopen(&info, RudpCodec::H264, 1920, 1080));
-        assert!(!decoder_needs_reopen(&info, RudpCodec::H264, 0, 0));
-    }
 
     fn mon(id: &str, x: i32, y: i32, w: u32, h: u32, primary: bool) -> RudpMonitorInfo {
         RudpMonitorInfo {

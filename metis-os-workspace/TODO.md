@@ -2726,8 +2726,70 @@ in-process encode is only the `METIS_RUDP_NATIVE_ENCODE=1` escape hatch.
       Performance ~80 Mbps; VAAPI CQP ladder matches those bands (QP 34/28/22/16).
 - [x] **J. Viewer decode** (2026-10-23) — reopen decoder when AU wire codec /
       size flips; Performance uses NVDEC-first ladder when an NVIDIA GPU is
-      present (else VAAPI-first Auto). Present stays CPU RGBA →
-      `MemoryTexture`; **dmabuf/GL zero-copy present deferred** (stretch).
+      present (else VAAPI-first Auto).
+- [x] **J2. Viewer zero-copy present** (2026-12-22) — per-stream
+      `metis-viewer-decode` thread + latest-wins slot (decode off the GTK
+      thread; AUs moved, not copied). VAAPI surfaces export as DRM PRIME
+      (`av_hwframe_map`, two-layer R8+GR88 → NV12 / P010) into
+      `GdkDmabufTexture` with a CICP colour state; `extra_hw_frames = 4`
+      keeps on-screen surfaces out of the decoder pool. Display format check +
+      import failure latch each window to CPU; `METIS_VIEWER_ZEROCOPY=0` kill
+      switch. CPU path: swscale straight into pooled buffers +
+      `Bytes::from_owned` (was 2 extra copies + per-frame alloc). Fixed the
+      VAAPI/NVDEC decoder names (`h264_vaapi` / `h264_nvdec` decoders do not
+      exist — VAAPI never opened, NVDEC only via cuvid). Untagged Metis streams
+      present as sRGB-in-BT.601 narrow (matches the host's swscale/VPP
+      conversion). Verified on Intel VAAPI: GPU readback within 2 levels of
+      the software decode. Out of scope: `GraphicsOffload`, NVDEC zero-copy.
+- [x] **J3. Stream colour tags** (2026-12-22) — every encoder writes CICP
+      1 / 13 / 6 limited (sRGB in BT.601 limited) into its VUI / AV1 sequence
+      header; swscale (`sws_setColorspaceDetails`) and `scale_vaapi`
+      (`out_color_matrix=smpte170m:out_range=limited`) are pinned to it.
+      Viewer CPU path builds swscale from the frame's matrix/range. Verified
+      by decode-back tests (tags + red Y ≈ 81) on libx264, `h264_vaapi`,
+      `h264_nvenc`, `hevc_nvenc`. Contract: `docs/RUDP_CLIENT.md` §5 Colour.
+- [x] **J4. Host encoder zero-copy upload never engages** (2026-12-22) —
+      found while testing J3: `alloc_drm_prime_frames` built a `DRM_PRIME`
+      frames context on the VAAPI / CUDA device, which FFmpeg rejects, so
+      every hardware encode fell back to mmap + swscale + upload. Fixed two
+      ways:
+      - **XRGB path:** DRM_PRIME frames now live on a DRM device owned by
+        the importer, `hwmap` derives onto the encoder's VAAPI device, and
+        `scale_vaapi` output feeds the encoder directly. Needs a driver video
+        processor; iHD on Comet Lake fails graph config, so it latches to
+        swscale there (one warning).
+      - **NV12 export (`stream_nv12.rs`):** the compositor converts each
+        composed frame to BT.601-limited NV12 on the GPU (Y pass into an R8
+        view, CbCr pass into a GR88 view of one LINEAR GBM buffer, 2×2
+        chroma via linear minification). VAAPI H.264 imports it as a VA
+        surface (true zero-copy, no VPP); NVENC and VAAPI HEVC / AV1 copy it
+        once with `av_hwframe_transfer_data` (no CPU colour conversion);
+        soft encoders read the planes. The surface **must** be padded to 16
+        in both axes: an unpadded 1366-wide surface hung the iHD video engine.
+        HEVC / AV1 import stays off until verified for the same reason.
+      - Latches: `METIS_EXPORT_NV12=0` kill switch; per output the compositor
+        falls back to XRGB on a GL / GBM error or 3 consecutive encoder
+        failures on NV12 frames; per encoder each importer latches to the copy
+        path on its first failure. Host status shows `zero-copy` / `upload` /
+        `cpu`.
+      - Verified on Intel UHD (Comet Lake): GPU conversion within ±1 of the
+        reference, NV12 export → `h264_vaapi` zero-copy IDR. NVIDIA EGL cannot
+        render into LINEAR dmabufs (both XRGB and NV12), so NVIDIA-rendered
+        desktops still export via the existing fallback.
+- [x] **J5. Encode GPU selection** (2026-12-22) — `metis-encode` probes every
+      render node once (sysfs vendor / driver / `boot_vga`, pci.ids name,
+      per-backend codec opens and VPP check in `metis-encode-probe` children)
+      and caches it in `$XDG_CACHE_HOME/metis/encode-gpus.json`, keyed by PCI
+      id + driver version + FFmpeg version (re-probe only when one changes).
+      `metis_config::rank_encode_candidates` scores GPU × backend × codec
+      (preferred codec, zero-copy on the render GPU, render GPU, avoid waking
+      a suspended discrete GPU on battery); the host turns the ranking into
+      the encode ladder (soft rungs unchanged) and logs the chosen GPU and
+      reasons. `rudp.json` `encode_gpu`: `auto` (default) / `integrated` /
+      `discrete` / a render node path. Settings → Metis Remote shows the same
+      plan from the cache, an Encode GPU picker and Probe GPUs. Verified on an
+      Intel + RTX 2070 laptop: Intel render → Intel VAAPI zero-copy; NVIDIA
+      render → NVENC.
 
 ### Workloads to validate
 

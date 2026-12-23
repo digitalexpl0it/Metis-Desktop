@@ -13,6 +13,7 @@ pub mod datetime;
 pub mod decorations;
 pub mod defaults;
 pub mod desktop_widgets;
+pub mod encode_gpus;
 pub mod game_rules;
 pub mod gaming;
 pub mod gaming_paths;
@@ -525,6 +526,12 @@ pub use desktop_widgets::{
     EqualizerVizStyle, ResolvedDesktopWidgetChrome, WidgetRect, default_desktop_widget_pack,
     desktop_widgets_config_path, load_desktop_widgets_config, place_instance_no_overlap,
     save_desktop_widgets_config,
+};
+pub use encode_gpus::{
+    ENCODE_GPU_CACHE_VERSION, EncodeCandidate, EncodeCopyPath, EncodeGpu, EncodeGpuCache,
+    EncodeGpuKey, EncodeGpuPreference, EncodeRanking, EncodeReason, EncodeScoreInput, GpuVendor,
+    encode_gpu_cache_path, gpu_runtime_suspended, load_encode_gpu_cache, on_battery_power,
+    rank_encode_candidates, save_encode_gpu_cache,
 };
 pub use game_rules::{
     GameRulesConfig, WindowRule, WindowRuleOutcome, game_rules_config_path,

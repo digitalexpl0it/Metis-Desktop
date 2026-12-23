@@ -61,6 +61,30 @@ fn backend_arg(backend: EncoderBackend) -> &'static str {
 /// On probe-binary missing, timeout, or crash: returns false (safe — skip this
 /// codec rather than risk aborting the DRM session).
 pub fn probe_encoder_open(cfg: &EncoderConfig, drm_render_node: &str) -> bool {
+    // Tiny surfaces are enough to exercise avcodec_open2 / VA entrypoints.
+    let width = cfg.width.clamp(64, 256).to_string();
+    let height = cfg.height.clamp(64, 256).to_string();
+    let label = format!("{:?}/{:?}", cfg.backend, cfg.codec);
+    run_probe(
+        &[
+            backend_arg(cfg.backend),
+            cfg.codec.as_str(),
+            &width,
+            &height,
+            drm_render_node,
+        ],
+        &label,
+    )
+}
+
+/// True when the VAAPI video processor (`scale_vaapi`) builds on
+/// `drm_render_node` — probed in a child like encoder opens.
+pub fn probe_vaapi_vpp(drm_render_node: &str) -> bool {
+    run_probe(&["vpp", drm_render_node], "VAAPI VPP")
+}
+
+/// Run `metis-encode-probe <args>`; true on exit 0 within the deadline.
+fn run_probe(args: &[&str], label: &str) -> bool {
     let Some(bin) = probe_binary_path() else {
         tracing::warn!(
             "metis-encode: metis-encode-probe not found — refusing in-process open \
@@ -69,16 +93,8 @@ pub fn probe_encoder_open(cfg: &EncoderConfig, drm_render_node: &str) -> bool {
         return false;
     };
 
-    // Tiny surfaces are enough to exercise avcodec_open2 / VA entrypoints.
-    let width = cfg.width.clamp(64, 256);
-    let height = cfg.height.clamp(64, 256);
-
     let mut child = match Command::new(&bin)
-        .arg(backend_arg(cfg.backend))
-        .arg(cfg.codec.as_str())
-        .arg(width.to_string())
-        .arg(height.to_string())
-        .arg(drm_render_node)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -113,18 +129,16 @@ pub fn probe_encoder_open(cfg: &EncoderConfig, drm_render_node: &str) -> bool {
                     .unwrap_or_default();
                 tracing::warn!(
                     ?status,
-                    backend = ?cfg.backend,
-                    codec = ?cfg.codec,
+                    probe = label,
                     stderr = %stderr.trim(),
-                    "metis-encode: probe rejected encoder"
+                    "metis-encode: probe rejected"
                 );
                 return false;
             }
             Ok(None) => {
                 if started.elapsed() > deadline {
                     tracing::warn!(
-                        backend = ?cfg.backend,
-                        codec = ?cfg.codec,
+                        probe = label,
                         "metis-encode: probe timed out — killing child"
                     );
                     let _ = child.kill();

@@ -238,6 +238,92 @@ fn soft_backend_prefers_h264_for_interactive() {
     assert_eq!(enc.info().codec, RudpCodec::H264);
 }
 
+/// J5 on real GPUs: probe → score → the worker opens the top-ranked rung.
+/// `METIS_TEST_RENDER_NODE` is the desktop's render GPU.
+#[test]
+#[ignore = "probes real GPUs; METIS_TEST_RENDER_NODE=/dev/dri/renderD12x"]
+fn scored_ladder_opens_top_ranked_gpu() {
+    let Some(node) = hw_node() else {
+        return;
+    };
+    let _g = serial();
+    use_built_probe();
+    let cache_dir = std::env::temp_dir().join(format!("metis-j5-{}", std::process::id()));
+    // SAFETY: serial() holds every env mutation in this binary.
+    unsafe { std::env::set_var("XDG_CACHE_HOME", &cache_dir) };
+    let plan = metis_encode::plan_encode(
+        EncoderBackend::Auto,
+        RudpCodec::H264,
+        &node,
+        &metis_config::EncodeGpuPreference::Auto,
+    );
+    let best = plan.best().expect("probe found a hardware encoder").clone();
+    eprintln!("plan: {best:?}\nladder: {:?}", plan.ladder);
+    assert!(plan.scored);
+    assert_eq!(plan.ladder[0].device.to_string_lossy(), best.node);
+    let enc = ProcessEncoder::spawn_with_ladder(
+        &cfg(640, 360, EncoderBackend::Auto),
+        &node,
+        Some(plan.ladder),
+        None,
+    )
+    .expect("worker opens the scored ladder");
+    assert_eq!(enc.info().device, best.node);
+    assert!(metis_config::encode_gpu_cache_path().starts_with(&cache_dir));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+/// The compositor's NV12 export (two planes, one dmabuf, padded layout)
+/// crosses the worker boundary and encodes; the worker reports the path.
+#[test]
+fn soft_worker_encodes_nv12_export() {
+    if metis_encode::soft_h264_encoder_name().is_none() {
+        eprintln!("skipped: no software H.264 encoder (libx264) in FFmpeg");
+        return;
+    }
+    let _g = serial();
+    use_built_probe();
+    let (w, h) = (322, 182);
+    let layout = metis_encode::Nv12ExportLayout::new(w, h);
+    let pitch = layout.buffer_width.div_ceil(64) * 64;
+    // SAFETY: plain syscall; result checked.
+    let raw = unsafe { libc::memfd_create(c"metis-nv12-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(raw >= 0, "memfd_create failed");
+    // SAFETY: fresh fd we own.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut buf = vec![128u8; (pitch * layout.buffer_height) as usize];
+    buf[..(pitch * layout.uv_row()) as usize].fill(81);
+    let file = std::fs::File::from(fd);
+    std::io::Write::write_all(&mut &file, &buf).expect("write frame");
+    let fd = OwnedFd::from(file);
+
+    let mut enc = ProcessEncoder::spawn(&cfg(w, h, EncoderBackend::Soft), "/dev/null", None)
+        .expect("soft worker init");
+    let fds = [fd.as_fd(), fd.as_fd()];
+    let uv = u32::try_from(layout.uv_offset(pitch)).expect("uv offset");
+    let input = EncodeInput {
+        seq: 1,
+        width: w,
+        height: h,
+        stride: pitch,
+        fourcc: metis_encode::DRM_FORMAT_NV12,
+        modifier: 0,
+        fds: &fds,
+        offsets: &[0, uv],
+        strides: &[pitch, pitch],
+        damage_full: true,
+        damage: &[],
+    };
+    enc.submit(&input).expect("submit NV12");
+    let mut packets = enc.drain().expect("drain");
+    packets.extend(enc.flush().expect("flush"));
+    assert!(
+        packets.first().is_some_and(|p| p.is_keyframe),
+        "first packet must be IDR"
+    );
+    assert_eq!(enc.upload_path(), Some(metis_encode::UploadPath::Cpu));
+}
+
 /// Spawn a worker for exactly `backend`/`codec`, encode 10 frames (padded
 /// stride, moving pattern), and require an IDR first with no silent fallback.
 fn encode_roundtrip(backend: EncoderBackend, codec: RudpCodec, node: &str) {

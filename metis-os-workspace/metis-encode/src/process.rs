@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use metis_protocol::shm_ring::{RingReader, RingRef, create_ring, ring_size_for, seal_ring};
 
 use crate::HwEncoder;
+use crate::detect::EncodeAttempt;
 use crate::ipc::{self, FrameMeta, Message, RecvError, RecvLimits, Reply, Request};
 use crate::probe::probe_binary_path;
 use crate::types::{
@@ -45,6 +46,8 @@ pub struct ProcessEncoder {
     in_flight: Option<(Instant, bool)>,
     /// IPC hop of the last reply (worker send → parsed here), µs.
     last_ipc_us: Option<u64>,
+    /// Upload path the worker reported for the latest frame.
+    last_upload_path: Option<crate::UploadPath>,
 }
 
 static NEXT_RING_ID: AtomicU64 = AtomicU64::new(1);
@@ -148,6 +151,17 @@ impl ProcessEncoder {
         render_node: &str,
         cancel: Option<Arc<AtomicBool>>,
     ) -> EncodeResult<Self> {
+        Self::spawn_with_ladder(cfg, render_node, None, cancel)
+    }
+
+    /// [`Self::spawn`] walking `ladder` (e.g. [`crate::plan_encode`]'s scored
+    /// ladder) instead of the worker's vendor ladder.
+    pub fn spawn_with_ladder(
+        cfg: &EncoderConfig,
+        render_node: &str,
+        ladder: Option<Vec<EncodeAttempt>>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> EncodeResult<Self> {
         let (parent_end, child_end) = UnixStream::pair()?;
         let child = spawn_worker(&child_end)?;
         drop(child_end);
@@ -163,6 +177,7 @@ impl ProcessEncoder {
                 encoder_name: String::new(),
                 width: cfg.width,
                 height: cfg.height,
+                device: String::new(),
             },
             pending: Vec::new(),
             keyframe_next: true,
@@ -171,12 +186,14 @@ impl ProcessEncoder {
             ring: None,
             in_flight: None,
             last_ipc_us: None,
+            last_upload_path: None,
         };
 
         let init = Request::Init {
             cfg: cfg.clone(),
             render_node: render_node.to_string(),
             ring: ring_fd.is_some(),
+            ladder,
         };
         let init_fds: Vec<RawFd> = ring_fd.iter().map(|fd| fd.as_raw_fd()).collect();
         this.send(&init, &init_fds)?;
@@ -235,7 +252,11 @@ impl ProcessEncoder {
             Reply::Packets {
                 packets,
                 sent_mono_us,
+                upload_path,
             } => {
+                if upload_path.is_some() {
+                    self.last_upload_path = upload_path;
+                }
                 if sent_mono_us != 0 {
                     self.last_ipc_us = Some(ipc::monotonic_us().saturating_sub(sent_mono_us));
                 }
@@ -449,6 +470,10 @@ impl HwEncoder for ProcessEncoder {
     fn ipc_latency_us(&self) -> Option<u64> {
         self.last_ipc_us
     }
+
+    fn upload_path(&self) -> Option<crate::UploadPath> {
+        self.last_upload_path
+    }
 }
 
 /// Non-blocking readability check (data, EOF, or error all count: the
@@ -496,4 +521,19 @@ pub fn open_isolated_encoder(
     cancel: Option<Arc<AtomicBool>>,
 ) -> EncodeResult<Box<dyn HwEncoder>> {
     Ok(Box::new(ProcessEncoder::spawn(cfg, render_node, cancel)?))
+}
+
+/// [`open_isolated_encoder`] walking an explicit (scored) ladder.
+pub fn open_isolated_encoder_ladder(
+    cfg: &EncoderConfig,
+    render_node: &str,
+    ladder: Vec<EncodeAttempt>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> EncodeResult<Box<dyn HwEncoder>> {
+    Ok(Box::new(ProcessEncoder::spawn_with_ladder(
+        cfg,
+        render_node,
+        Some(ladder),
+        cancel,
+    )?))
 }

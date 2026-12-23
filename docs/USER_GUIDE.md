@@ -1290,8 +1290,26 @@ not ship Win/mac clients yet; that doc is the integration contract.
    (saved in `viewer.json`, not in the host’s `rudp.json`).
    Nothing is captured or encoded until an authenticated client connects —
    enabling the host adds no GPU work on its own. Capture uses a LINEAR GBM
-   pool. Hardware encode prefers **GPU zero-copy** (DRM_PRIME import + VAAPI /
-   CUDA RGB→NV12); if that path fails it falls back to CPU mmap + swscale.
+   pool. The compositor converts each frame to **NV12 on the GPU**, so the
+   encoder never converts colour on the CPU: VAAPI H.264 reads the buffer
+   directly (**zero-copy**), NVENC and VAAPI HEVC / AV1 copy it once
+   (**upload**). If the conversion or import fails, Metis falls back to RGB
+   export (VAAPI video processor where the driver has one, else CPU swscale)
+   without dropping the session. The encode status line names the path
+   (`zero-copy` / `upload` / `cpu`) and the GPU. `METIS_EXPORT_NV12=0` in the
+   session environment turns the NV12 export off for troubleshooting.
+
+   **Encode GPU.** On machines with more than one GPU, Metis probes each one
+   once (which codecs it can encode, whether it can read the desktop's frames
+   without a copy) and caches the result in
+   `~/.cache/metis/encode-gpus.json`; it re-probes only after a driver or
+   FFmpeg update. **Auto** (default) prefers your chosen codec, then zero-copy
+   on the GPU that draws the desktop, and won't wake a sleeping discrete GPU
+   on battery; other GPUs stay as fallbacks. Pick **Integrated GPU**,
+   **Discrete GPU** or a specific GPU under **Encode GPU** to override (if it
+   can't encode, the best available GPU is used and the Encode plan says so).
+   **Probe GPUs** re-runs the probe after a hardware change; the **Encode
+   plan** line shows which GPU, codec and path the host will use and why.
    Every quality preset, **Performance** included, encodes inside a separate
    `metis-encode-probe worker` (driver crash restarts the encoder, not the
    desktop). Encoded frames come back through a sealed shared-memory ring
@@ -1425,11 +1443,18 @@ open, the host logs a clear error and does not fall back to software x264/x265.
 Viewer decode follows the host wire codec (reopens if Soft emergency or ladder
 fallback flips H.264/HEVC/AV1 mid-session). Default ladder: FFmpeg **VAAPI** →
 **NVDEC/cuvid** → software. Under **Stream quality → Performance**, NVDEC is
-tried first when an NVIDIA GPU is present. Frames download to CPU RGBA for GTK
-(`MemoryTexture`; dmabuf/GL present is not shipped yet). Needs an FFmpeg build
-with those decoders plus a working `libva` stack (Intel/AMD) or NVIDIA
-driver/CUDA for NVDEC; without them the Viewer falls back to software
-automatically. Preferred codec may be **AV1** when the GPU exposes `av1_vaapi` /
+tried first when an NVIDIA GPU is present. Each monitor stream decodes on its
+own thread, so decoding never delays input or window drawing, and only the
+newest frame is shown when the Viewer falls behind. With **VAAPI** (Intel /
+AMD) decoded frames stay on the GPU: GTK draws the decoder's surface directly
+(zero-copy). NVDEC and software decode convert each frame to RGBA once. The
+connection bar shows `decode …µs · zero-copy` or `· cpu`. If the display cannot
+import the GPU surface (for example a hybrid laptop decoding on one GPU and
+drawing on another), the Viewer switches that window to the CPU path by
+itself; `METIS_VIEWER_ZEROCOPY=0` forces the CPU path for troubleshooting.
+Needs an FFmpeg build with those decoders plus a working `libva` stack
+(Intel/AMD) or NVIDIA driver/CUDA for NVDEC; without them the Viewer falls
+back to software automatically. Preferred codec may be **AV1** when the GPU exposes `av1_vaapi` /
 `av1_nvenc` (otherwise the host ladder falls back). Build also needs
 `libopus-dev` (and runtime `libopus0`) for Metis Remote audio,
 `libasound2-dev` for Viewer playback (`cpal` / ALSA),
@@ -1752,7 +1777,7 @@ mod preference is set yet. On a real Metis session, the default modifier is Supe
 | `updates.json` | Software updates prefs: enabled, check interval, snooze, notify, auto-install security, PackageKit/Flatpak/fwupd sources, last check/error |
 | *(cache)* `~/.cache/metis/updates-snapshot.json` | Pending update list shared by Settings Check now, the edge-bar badge, and the updater |
 | `remote.json` | Classic RDP / third-party desktop sharing: enabled, backend (`gnome_rdp` default / `rustdesk` / `metis_native`), auto-start, LAN-only + firewall state |
-| `rudp.json` | Metis Remote (RUDP): enabled, UDP port (default 7843), LAN-only + firewall status, `unlock_session_on_auth`, `allow_mic_uplink` (default false), `allowed_users` (PAM), `stream_quality` (`performance` / `high` / `medium` / `low`), `encoder` / `codec` / `bitrate_kbps`; host TLS under `rudp/host.{crt,key}` + fingerprint |
+| `rudp.json` | Metis Remote (RUDP): enabled, UDP port (default 7843), LAN-only + firewall status, `unlock_session_on_auth`, `allow_mic_uplink` (default false), `allowed_users` (PAM), `stream_quality` (`performance` / `high` / `medium` / `low`), `encoder` / `codec` / `bitrate_kbps`, `encode_gpu` (`auto` default / `integrated` / `discrete` / `/dev/dri/renderD…`; GPU probe cache in `~/.cache/metis/encode-gpus.json`); host TLS under `rudp/host.{crt,key}` + fingerprint |
 | `dashboard.json` | Control Center: enabled, widgets, height %, refresh, confirm-before-kill, process monitor |
 | `gaming.json` | Graphics mode, on-battery iGPU preference, auto performance/GameMode, Flatpak GPU env, `extra_steam_paths`, Metis MangoHud/Gamescope toggles, per-appid `gamescope_profiles`, per-appid `steam_launch_presets` (`steam_app_id`, `enabled`, `preset`) for Game fixes |
 | `gaming-flatpak.json` | Record of applied Flatpak gaming overrides (managed by `metis-gaming`) |

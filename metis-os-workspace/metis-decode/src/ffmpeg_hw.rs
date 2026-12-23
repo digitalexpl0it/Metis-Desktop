@@ -1,8 +1,10 @@
-//! FFmpeg VAAPI / NVDEC (cuvid) decode → download → packed RGBA8.
+//! FFmpeg VAAPI / NVDEC (cuvid) decode.
 //!
-//! Hardware surfaces are transferred to system memory with
-//! `av_hwframe_transfer_data`, then swscaled to RGBA for GTK
-//! `MemoryTexture`. No dmabuf / GL zero-copy in v1.
+//! With zero-copy enabled ([`VideoDecoder::set_zero_copy`]), VAAPI surfaces
+//! are exported as DRM PRIME dmabufs ([`DecodedFrame::Dmabuf`]) for the
+//! presenter to import directly. Otherwise — NVDEC, export failure, or
+//! zero-copy off — surfaces are downloaded with `av_hwframe_transfer_data`
+//! and converted to pooled RGBA ([`DecodedFrame::Rgba`]).
 
 use std::ffi::CString;
 use std::path::Path;
@@ -11,11 +13,14 @@ use std::sync::Once;
 
 use ffmpeg_next::ffi;
 use ffmpeg_next::format::Pixel;
-use ffmpeg_next::software::scaling::Flags as SwsFlags;
 use metis_encode::RudpCodec;
 
 use crate::VideoDecoder;
-use crate::types::{DecodeError, DecodeResult, DecodedFrame, DecoderBackend, DecoderInfo};
+use crate::drm::{self, FrameHold};
+use crate::rgba::RgbaConverter;
+use crate::types::{
+    DecodeError, DecodeResult, DecodedFrame, DecoderBackend, DecoderInfo, DmabufFrame,
+};
 
 static FFMPEG_INIT: Once = Once::new();
 
@@ -37,16 +42,45 @@ fn check(code: i32) -> DecodeResult<()> {
     }
 }
 
+/// FFmpeg decoders to try. VAAPI and NVDEC are hwaccels of the native
+/// decoders (there is no `h264_vaapi` / `h264_nvdec` *decoder*); `*_cuvid`
+/// is NVIDIA's standalone wrapper, kept as the NVDEC fallback.
 fn hw_decoder_names(backend: DecoderBackend, codec: RudpCodec) -> &'static [&'static str] {
     match (backend, codec) {
-        (DecoderBackend::Vaapi, RudpCodec::H264) => &["h264_vaapi"],
-        (DecoderBackend::Vaapi, RudpCodec::Hevc) => &["hevc_vaapi"],
-        (DecoderBackend::Vaapi, RudpCodec::Av1) => &["av1_vaapi"],
-        (DecoderBackend::Nvdec, RudpCodec::H264) => &["h264_nvdec", "h264_cuvid"],
-        (DecoderBackend::Nvdec, RudpCodec::Hevc) => &["hevc_nvdec", "hevc_cuvid"],
-        (DecoderBackend::Nvdec, RudpCodec::Av1) => &["av1_nvdec", "av1_cuvid"],
+        (DecoderBackend::Vaapi, RudpCodec::H264) => &["h264"],
+        (DecoderBackend::Vaapi, RudpCodec::Hevc) => &["hevc"],
+        (DecoderBackend::Vaapi, RudpCodec::Av1) => &["av1"],
+        (DecoderBackend::Nvdec, RudpCodec::H264) => &["h264", "h264_cuvid"],
+        (DecoderBackend::Nvdec, RudpCodec::Hevc) => &["hevc", "hevc_cuvid"],
+        (DecoderBackend::Nvdec, RudpCodec::Av1) => &["av1", "av1_cuvid"],
         _ => &[],
     }
+}
+
+/// HUD / log label: `h264` + VAAPI → `h264_vaapi`; wrappers keep their name.
+fn decoder_label(name: &str, backend: DecoderBackend) -> String {
+    match backend {
+        _ if name.contains('_') => name.to_string(),
+        DecoderBackend::Vaapi => format!("{name}_vaapi"),
+        DecoderBackend::Nvdec => format!("{name}_nvdec"),
+        DecoderBackend::Auto | DecoderBackend::Soft => name.to_string(),
+    }
+}
+
+/// Whether `codec` can decode on a `device_type` device context.
+///
+/// # Safety
+/// `codec` must be a valid `AVCodec` pointer.
+unsafe fn supports_hw_device(codec: *const ffi::AVCodec, device_type: ffi::AVHWDeviceType) -> bool {
+    let method = ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32;
+    (0..)
+        .map_while(|i| {
+            // SAFETY: valid codec; returns null past the last config.
+            let cfg = unsafe { ffi::avcodec_get_hw_config(codec, i) };
+            (!cfg.is_null()).then_some(cfg)
+        })
+        // SAFETY: non-null config from FFmpeg.
+        .any(|cfg| unsafe { (*cfg).device_type == device_type && (*cfg).methods & method != 0 })
 }
 
 fn hw_device_type(backend: DecoderBackend) -> DecodeResult<ffi::AVHWDeviceType> {
@@ -69,9 +103,11 @@ fn hw_pix_fmt(backend: DecoderBackend) -> DecodeResult<ffi::AVPixelFormat> {
     }
 }
 
-fn pixel_as_i32(pixel: Pixel) -> i32 {
-    ffi::AVPixelFormat::from(pixel) as i32
-}
+/// Surfaces the presenter may hold beyond the decoder's own reference set
+/// (queued + on screen + previous), so the pool never recycles one in use.
+const EXTRA_HW_FRAMES: i32 = 4;
+/// Consecutive dmabuf export failures before latching the download path.
+const MAX_MAP_FAILURES: u32 = 3;
 
 /// Prefer the hardware pixel format stored in `AVCodecContext.opaque`.
 unsafe extern "C" fn get_hw_format(
@@ -105,10 +141,10 @@ pub struct FfmpegHwDecoder {
     packet: *mut ffi::AVPacket,
     hw_frame: *mut ffi::AVFrame,
     sw_frame: *mut ffi::AVFrame,
-    sws: *mut ffi::SwsContext,
-    rgba_frame: *mut ffi::AVFrame,
-    width: i32,
-    height: i32,
+    rgba: RgbaConverter,
+    /// Export VAAPI surfaces as dmabufs instead of downloading them.
+    zero_copy: bool,
+    map_failures: u32,
 }
 
 // Safety: decoder is used from a single Tokio/worker thread.
@@ -166,6 +202,11 @@ impl FfmpegHwDecoder {
                     "FFmpeg decoder `{name}` not found"
                 )));
             }
+            if !supports_hw_device(codec_ptr, device_type) {
+                return Err(DecodeError::Unavailable(format!(
+                    "FFmpeg decoder `{name}` has no {backend:?} hwaccel"
+                )));
+            }
 
             let mut hw_device: *mut ffi::AVBufferRef = ptr::null_mut();
             let device_cstr = match (backend, device) {
@@ -208,6 +249,9 @@ impl FfmpegHwDecoder {
             // HW decoders generally dislike frame threading.
             (*ctx).thread_count = 1;
             (*ctx).hw_device_ctx = ffi::av_buffer_ref(hw_device);
+            if backend == DecoderBackend::Vaapi {
+                (*ctx).extra_hw_frames = EXTRA_HW_FRAMES;
+            }
 
             let opaque_fmt = Box::into_raw(Box::new(pix_fmt));
             (*ctx).opaque = opaque_fmt as *mut _;
@@ -224,9 +268,7 @@ impl FfmpegHwDecoder {
             let packet = ffi::av_packet_alloc();
             let hw_frame = ffi::av_frame_alloc();
             let sw_frame = ffi::av_frame_alloc();
-            let rgba_frame = ffi::av_frame_alloc();
-            if packet.is_null() || hw_frame.is_null() || sw_frame.is_null() || rgba_frame.is_null()
-            {
+            if packet.is_null() || hw_frame.is_null() || sw_frame.is_null() {
                 if !packet.is_null() {
                     ffi::av_packet_free(&mut (packet as *mut _));
                 }
@@ -235,9 +277,6 @@ impl FfmpegHwDecoder {
                 }
                 if !sw_frame.is_null() {
                     ffi::av_frame_free(&mut (sw_frame as *mut _));
-                }
-                if !rgba_frame.is_null() {
-                    ffi::av_frame_free(&mut (rgba_frame as *mut _));
                 }
                 (*ctx).opaque = ptr::null_mut();
                 drop(Box::from_raw(opaque_fmt));
@@ -250,7 +289,7 @@ impl FfmpegHwDecoder {
                 info: DecoderInfo {
                     backend,
                     codec,
-                    decoder_name: name.to_string(),
+                    decoder_name: decoder_label(name, backend),
                     width: width as u32,
                     height: height as u32,
                 },
@@ -260,98 +299,52 @@ impl FfmpegHwDecoder {
                 packet,
                 hw_frame,
                 sw_frame,
-                sws: ptr::null_mut(),
-                rgba_frame,
-                width,
-                height,
+                rgba: RgbaConverter::new(),
+                zero_copy: false,
+                map_failures: 0,
             })
         }
     }
 
-    fn ensure_sws(&mut self, src_fmt: ffi::AVPixelFormat, w: i32, h: i32) -> DecodeResult<()> {
+    /// Export the decoded surface in `hw_frame` as a DRM PRIME dmabuf.
+    ///
+    /// # Safety
+    /// `self.hw_frame` must hold a decoded VAAPI frame.
+    unsafe fn map_dmabuf(&self) -> DecodeResult<DmabufFrame> {
         unsafe {
-            if !self.sws.is_null() && self.width == w && self.height == h {
-                return Ok(());
+            let mut drm_frame = ffi::av_frame_alloc();
+            if drm_frame.is_null() {
+                return Err(DecodeError::Ffmpeg("av_frame_alloc failed".into()));
             }
-            if !self.sws.is_null() {
-                ffi::sws_freeContext(self.sws);
-                self.sws = ptr::null_mut();
+            (*drm_frame).format = ffi::AVPixelFormat::AV_PIX_FMT_DRM_PRIME as i32;
+            let ret =
+                ffi::av_hwframe_map(drm_frame, self.hw_frame, ffi::AV_HWFRAME_MAP_READ as i32);
+            if ret < 0 {
+                ffi::av_frame_free(&mut drm_frame);
+                return Err(DecodeError::Unavailable(format!(
+                    "av_hwframe_map(DRM_PRIME) failed ({ret})"
+                )));
             }
-            self.width = w;
-            self.height = h;
-            self.info.width = w as u32;
-            self.info.height = h as u32;
-
-            self.sws = ffi::sws_getContext(
-                w,
-                h,
-                src_fmt,
-                w,
-                h,
-                ffi::AVPixelFormat::AV_PIX_FMT_RGBA,
-                SwsFlags::BILINEAR.bits(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-            if self.sws.is_null() {
-                return Err(DecodeError::Ffmpeg("sws_getContext failed".into()));
+            // The mapped frame references the VAAPI surface and owns the fds.
+            let hold = FrameHold::new(drm_frame);
+            let desc = (*drm_frame).data[0] as *const ffi::AVDRMFrameDescriptor;
+            if desc.is_null() {
+                return Err(DecodeError::Unavailable(
+                    "DRM_PRIME frame has no descriptor".into(),
+                ));
             }
-
-            ffi::av_frame_unref(self.rgba_frame);
-            (*self.rgba_frame).format = pixel_as_i32(Pixel::RGBA);
-            (*self.rgba_frame).width = w;
-            (*self.rgba_frame).height = h;
-            check(ffi::av_frame_get_buffer(self.rgba_frame, 32))?;
-            Ok(())
-        }
-    }
-
-    fn pack_rgba_from_sw(&mut self) -> DecodeResult<DecodedFrame> {
-        unsafe {
-            let w = (*self.sw_frame).width;
-            let h = (*self.sw_frame).height;
-            if w <= 0 || h <= 0 {
-                return Err(DecodeError::Ffmpeg("invalid transferred frame size".into()));
-            }
-            let fmt = (*self.sw_frame).format;
-            let src_fmt = std::mem::transmute::<i32, ffi::AVPixelFormat>(fmt);
-            self.ensure_sws(src_fmt, w, h)?;
-
-            let ret = ffi::sws_scale(
-                self.sws,
-                (*self.sw_frame).data.as_ptr() as *const *const u8,
-                (*self.sw_frame).linesize.as_ptr(),
-                0,
-                h,
-                (*self.rgba_frame).data.as_ptr(),
-                (*self.rgba_frame).linesize.as_ptr(),
-            );
-            if ret <= 0 {
-                return Err(DecodeError::Ffmpeg(format!("sws_scale failed ({ret})")));
-            }
-
-            let stride = (*self.rgba_frame).linesize[0] as usize;
-            let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-            let src = (*self.rgba_frame).data[0];
-            for row in 0..h as usize {
-                let src_off = row * stride;
-                let dst_off = row * (w as usize) * 4;
-                ptr::copy_nonoverlapping(
-                    src.add(src_off),
-                    rgba.as_mut_ptr().add(dst_off),
-                    (w as usize) * 4,
-                );
-            }
-
+            let parsed = drm::parse_layout(&drm::layout_from_descriptor(&*desc)?)?;
+            let (w, h) = ((*self.hw_frame).width, (*self.hw_frame).height);
             let pts = (*self.hw_frame).pts;
-            let pts_us = if pts == ffi::AV_NOPTS_VALUE { 0 } else { pts };
-
-            Ok(DecodedFrame {
-                rgba,
-                width: w as u32,
-                height: h as u32,
-                pts_us,
+            Ok(DmabufFrame {
+                fourcc: parsed.fourcc,
+                modifier: parsed.modifier,
+                width: u32::try_from(w).unwrap_or(0),
+                height: u32::try_from(h).unwrap_or(0),
+                pts_us: if pts == ffi::AV_NOPTS_VALUE { 0 } else { pts },
+                color: drm::color_info(self.hw_frame),
+                planes: parsed.planes(),
+                _hold: hold,
             })
         }
     }
@@ -363,7 +356,42 @@ impl FfmpegHwDecoder {
                 return Ok(None);
             }
             check(ret)?;
+            let (w, h) = ((*self.hw_frame).width, (*self.hw_frame).height);
+            if w > 0 && h > 0 {
+                self.info.width = w as u32;
+                self.info.height = h as u32;
+            }
 
+            if self.zero_copy && !(*self.hw_frame).hw_frames_ctx.is_null() {
+                match self.map_dmabuf() {
+                    Ok(frame) => {
+                        self.map_failures = 0;
+                        ffi::av_frame_unref(self.hw_frame);
+                        return Ok(Some(DecodedFrame::Dmabuf(frame)));
+                    }
+                    Err(err) => {
+                        self.map_failures += 1;
+                        if self.map_failures >= MAX_MAP_FAILURES {
+                            self.zero_copy = false;
+                            tracing::warn!(
+                                %err,
+                                decoder = %self.info.decoder_name,
+                                "metis-decode: dmabuf export keeps failing — using CPU download"
+                            );
+                        } else {
+                            tracing::debug!(%err, "metis-decode: dmabuf export failed; downloading");
+                        }
+                    }
+                }
+            }
+
+            if (*self.hw_frame).hw_frames_ctx.is_null() {
+                // The hwaccel handed back a software frame (e.g. it bailed on
+                // an unsupported profile): convert it as-is.
+                let frame = self.rgba.convert(self.hw_frame);
+                ffi::av_frame_unref(self.hw_frame);
+                return frame.map(|f| Some(DecodedFrame::Rgba(f)));
+            }
             ffi::av_frame_unref(self.sw_frame);
             let xfer = ffi::av_hwframe_transfer_data(self.sw_frame, self.hw_frame, 0);
             if xfer < 0 {
@@ -372,11 +400,11 @@ impl FfmpegHwDecoder {
                     "av_hwframe_transfer_data failed ({xfer})"
                 )));
             }
-
-            let frame = self.pack_rgba_from_sw();
+            (*self.sw_frame).pts = (*self.hw_frame).pts;
+            let frame = self.rgba.convert(self.sw_frame);
             ffi::av_frame_unref(self.sw_frame);
             ffi::av_frame_unref(self.hw_frame);
-            Ok(Some(frame?))
+            frame.map(|f| Some(DecodedFrame::Rgba(f)))
         }
     }
 }
@@ -384,6 +412,15 @@ impl FfmpegHwDecoder {
 impl VideoDecoder for FfmpegHwDecoder {
     fn info(&self) -> &DecoderInfo {
         &self.info
+    }
+
+    fn set_zero_copy(&mut self, enabled: bool) {
+        self.zero_copy = enabled && self.info.backend == DecoderBackend::Vaapi;
+        self.map_failures = 0;
+    }
+
+    fn zero_copy(&self) -> bool {
+        self.zero_copy
     }
 
     fn push_au(&mut self, data: &[u8]) -> DecodeResult<Option<DecodedFrame>> {
@@ -422,13 +459,6 @@ impl VideoDecoder for FfmpegHwDecoder {
 impl Drop for FfmpegHwDecoder {
     fn drop(&mut self) {
         unsafe {
-            if !self.sws.is_null() {
-                ffi::sws_freeContext(self.sws);
-                self.sws = ptr::null_mut();
-            }
-            if !self.rgba_frame.is_null() {
-                ffi::av_frame_free(&mut self.rgba_frame);
-            }
             if !self.sw_frame.is_null() {
                 ffi::av_frame_free(&mut self.sw_frame);
             }

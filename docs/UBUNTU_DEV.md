@@ -88,6 +88,24 @@ METIS_TEST_NVENC=1 cargo test -p metis-encode --test worker_smoke -- --nocapture
 The NVENC tests assert the encoder really is NVENC (no silent VAAPI fallback)
 and print open / encode timings.
 
+GPU selection and NV12 export (multi-GPU laptops: run once per render node):
+
+```bash
+# Probe every GPU, write ~/.cache/metis/encode-gpus.json, print it:
+cargo run -p metis-encode --bin metis-encode-probe -- gpus --force
+# Does this GPU's VAAPI driver have a video processor (XRGB zero-copy)?
+cargo run -p metis-encode --bin metis-encode-probe -- vpp /dev/dri/renderD128
+# Probe → score → worker opens the top-ranked GPU (node = the desktop's GPU):
+METIS_TEST_RENDER_NODE=/dev/dri/renderD128 cargo test -p metis-encode --test worker_smoke -- --ignored scored_ladder --nocapture
+# Compositor GPU NV12 conversion (±1 of BT.601 limited) + VAAPI zero-copy encode:
+METIS_TEST_RENDER_NODE=/dev/dri/renderD128 cargo test -p metis-compositor -- --ignored gpu_ --nocapture
+```
+
+The compositor tests skip with a message on NVIDIA, whose EGL can't render
+into LINEAR dmabufs. In a live session the host logs `rudp encode: GPU plan`
+(GPU, backend, codec, zero-copy or upload, score, reasons) and the encode
+status names the path; `METIS_EXPORT_NV12=0` forces the old RGB export.
+
 ### Lock screen biometrics (optional)
 
 Password unlock works with stock `/etc/pam.d/metis`. For fingerprint or YubiKey

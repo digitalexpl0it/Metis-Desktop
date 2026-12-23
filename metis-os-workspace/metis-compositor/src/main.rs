@@ -59,6 +59,7 @@ mod session_restore;
 mod spawn;
 mod state;
 mod stream_export;
+mod stream_nv12;
 mod surface_scale;
 mod text_layout;
 mod udev;

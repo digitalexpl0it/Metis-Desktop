@@ -10,7 +10,7 @@ use crate::ipc::{self, FrameMeta, Message, PacketMeta, RecvError, RecvLimits, Re
 use metis_protocol::shm_ring::{RingError, RingWriter};
 
 use crate::types::{EncodeInput, EncodedPacket};
-use crate::{HwEncoder, NullEncoder, open_encoder};
+use crate::{HwEncoder, NullEncoder, open_encoder, open_encoder_ladder};
 
 fn send_reply(sock: &UnixStream, reply: &Reply, blob: &[u8]) -> std::io::Result<()> {
     let bytes = ipc::encode_message(reply, blob)?;
@@ -22,6 +22,7 @@ fn send_packets(
     sock: &UnixStream,
     packets: Vec<EncodedPacket>,
     mut ring: Option<&mut RingWriter>,
+    upload_path: Option<crate::UploadPath>,
 ) -> std::io::Result<()> {
     let mut blob = Vec::new();
     let mut metas = Vec::with_capacity(packets.len());
@@ -54,6 +55,7 @@ fn send_packets(
     let reply = Reply::Packets {
         packets: metas,
         sent_mono_us: ipc::monotonic_us(),
+        upload_path,
     };
     send_reply(sock, &reply, &blob)
 }
@@ -152,6 +154,7 @@ pub fn run_worker(fd: RawFd) -> i32 {
                 cfg,
                 render_node,
                 ring: want_ring,
+                ladder,
             } => {
                 if encoder.is_some() {
                     let _ = send_reply(
@@ -168,7 +171,10 @@ pub fn run_worker(fd: RawFd) -> i32 {
                     Some(bytes) => Ok(Box::new(NullEncoder::with_payload(
                         cfg.width, cfg.height, bytes,
                     )) as Box<dyn HwEncoder>),
-                    None => open_encoder(&cfg, &render_node),
+                    None => match ladder.filter(|l| !l.is_empty()) {
+                        Some(ladder) => open_encoder_ladder(&cfg, &ladder),
+                        None => open_encoder(&cfg, &render_node),
+                    },
                 };
                 match opened {
                     Ok(enc) => {
@@ -216,7 +222,7 @@ pub fn run_worker(fd: RawFd) -> i32 {
                 };
                 // `msg.fds` drop at end of this arm closes the worker's dmabuf dups.
                 let sent = match encode_one(enc.as_mut(), &meta, &msg.fds) {
-                    Ok(packets) => send_packets(&sock, packets, ring.as_mut()),
+                    Ok(packets) => send_packets(&sock, packets, ring.as_mut(), enc.upload_path()),
                     Err(message) => send_reply(
                         &sock,
                         &Reply::Error {
@@ -235,7 +241,8 @@ pub fn run_worker(fd: RawFd) -> i32 {
                     .as_mut()
                     .map(|e| e.flush().unwrap_or_default())
                     .unwrap_or_default();
-                if send_packets(&sock, packets, ring.as_mut()).is_err() {
+                let path = encoder.as_ref().and_then(|e| e.upload_path());
+                if send_packets(&sock, packets, ring.as_mut(), path).is_err() {
                     return 1;
                 }
             }

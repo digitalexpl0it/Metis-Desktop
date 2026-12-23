@@ -22,7 +22,7 @@ use metis_protocol::fd_pass;
 use metis_protocol::shm_ring::RingSlice;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{DamageRect, EncoderConfig, EncoderInfo, RudpCodec};
+use crate::types::{DamageRect, EncoderConfig, EncoderInfo, RudpCodec, UploadPath};
 
 /// Hard cap on one message body (rejects garbage / runaway sizes).
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -40,6 +40,10 @@ pub enum Request {
         /// The message's single fd is a shared-memory ring for packet data.
         #[serde(default)]
         ring: bool,
+        /// Scored ladder chosen by the compositor (`plan_encode`); `None` →
+        /// the worker builds the vendor ladder itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ladder: Option<Vec<crate::detect::EncodeAttempt>>,
     },
     Frame(FrameMeta),
     Flush,
@@ -76,6 +80,9 @@ pub enum Reply {
         /// the compositor derives the IPC hop latency from it.
         #[serde(default)]
         sent_mono_us: u64,
+        /// How the frame reached the encoder (absent from older workers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload_path: Option<UploadPath>,
     },
     Error {
         message: String,

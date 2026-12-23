@@ -22,6 +22,7 @@ impl NullEncoder {
                 encoder_name: "null".into(),
                 width,
                 height,
+                device: String::new(),
             },
             pending: Vec::new(),
             force_keyframe: true,

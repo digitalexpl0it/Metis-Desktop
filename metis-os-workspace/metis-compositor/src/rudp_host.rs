@@ -43,11 +43,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use metis_config::{RudpEncoderBackend, RudpVideoCodec};
+use metis_config::{
+    EncodeCopyPath, EncodeGpuPreference, EncodeReason, RudpEncoderBackend, RudpVideoCodec,
+};
 use metis_encode::{
     DEFAULT_BITRATE_KBPS, DEFAULT_FPS_HINT, EncodeError, EncodeInput, EncodedPacket,
-    EncoderBackend, EncoderConfig, HwEncoder, NullEncoder, PacketData, RudpCodec, open_encoder,
-    open_isolated_encoder,
+    EncoderBackend, EncoderConfig, HwEncoder, NullEncoder, PacketData, RudpCodec,
+    open_encoder_ladder, open_isolated_encoder, open_isolated_encoder_ladder, plan_encode,
 };
 use metis_protocol::{CODEC_AV1, CODEC_H264, CODEC_HEVC, RudpDamageRect, RudpHostInput};
 use metis_rudp_host::engine::{self, EngineShared, HostLink, MediaPacket, OutboundPacket};
@@ -187,6 +189,8 @@ pub struct RudpEncodePrefs {
     pub gop_secs: u32,
     /// Wave 2: prefer in-process encode when Performance.
     pub prefer_native_encode: bool,
+    /// `rudp.json` `encode_gpu` (J5 scored GPU choice).
+    pub encode_gpu: EncodeGpuPreference,
 }
 
 impl Default for RudpEncodePrefs {
@@ -199,6 +203,7 @@ impl Default for RudpEncodePrefs {
             stream_quality: q,
             gop_secs: q.gop_secs(),
             prefer_native_encode: q.prefer_native_encode(),
+            encode_gpu: EncodeGpuPreference::Auto,
         }
     }
 }
@@ -212,14 +217,16 @@ impl RudpEncodePrefs {
             stream_quality: cfg.stream_quality,
             gop_secs: cfg.stream_quality.gop_secs(),
             prefer_native_encode: cfg.stream_quality.prefer_native_encode(),
+            encode_gpu: cfg.encode_gpu.clone(),
         }
     }
 
-    /// Build prefs for a live quality change (keeps encoder/codec from `base`).
+    /// Build prefs for a live quality change (keeps encoder/codec/GPU from `base`).
     pub fn with_stream_quality(base: &Self, quality: metis_config::RudpStreamQuality) -> Self {
         Self {
             backend: base.backend,
             codec: base.codec,
+            encode_gpu: base.encode_gpu.clone(),
             bitrate_kbps: quality.bitrate_kbps(),
             stream_quality: quality,
             gop_secs: quality.gop_secs(),
@@ -797,6 +804,13 @@ fn open_encoder_with_backend(
         bitrate_kbps: prefs.bitrate_kbps.max(500),
         gop_secs: prefs.gop_secs.max(1),
     };
+    // Hardware: walk the scored ladder (probe cache + live power state);
+    // Soft keeps the CPU ladder.
+    let ladder = (backend != EncoderBackend::Soft).then(|| {
+        let plan = plan_encode(backend, codec, render_node, &prefs.encode_gpu);
+        log_encode_plan(&plan, &prefs.encode_gpu);
+        plan.ladder
+    });
     // Every preset encodes in the isolated worker (shared-memory ring +
     // pipelined submits). In-process is an explicit escape hatch: a driver
     // crash then takes the compositor down (rudp_guard disables the host on
@@ -807,9 +821,68 @@ fn open_encoder_with_backend(
             codec = %codec.as_str(),
             "rudp encode: opening in-process encoder (METIS_RUDP_NATIVE_ENCODE)"
         );
-        return open_encoder(&cfg, render_node);
+        return match ladder {
+            Some(ladder) => open_encoder_ladder(&cfg, &ladder),
+            None => metis_encode::open_encoder(&cfg, render_node),
+        };
     }
-    open_isolated_encoder(&cfg, render_node, Some(Arc::clone(cancel)))
+    match ladder {
+        Some(ladder) => {
+            open_isolated_encoder_ladder(&cfg, render_node, ladder, Some(Arc::clone(cancel)))
+        }
+        None => open_isolated_encoder(&cfg, render_node, Some(Arc::clone(cancel))),
+    }
+}
+
+/// Probed marketing name of the GPU behind `node` (from the encode GPU cache).
+fn gpu_name_for(node: &str) -> Option<String> {
+    if node.is_empty() {
+        return None;
+    }
+    metis_config::load_encode_gpu_cache()?
+        .gpus
+        .into_iter()
+        .find(|g| g.node == node)
+        .map(|g| g.name)
+}
+
+fn reason_label(reason: EncodeReason) -> &'static str {
+    match reason {
+        EncodeReason::PreferredCodec => "preferred codec",
+        EncodeReason::H264Fallback => "H.264 fallback",
+        EncodeReason::OtherCodec => "other codec",
+        EncodeReason::ZeroCopy => "zero-copy NV12 import",
+        EncodeReason::RenderGpu => "desktop render GPU",
+        EncodeReason::SuspendedOnBattery => "dGPU asleep on battery",
+    }
+}
+
+/// Log which GPU / backend / codec the ladder starts with, and why.
+fn log_encode_plan(plan: &metis_encode::EncodePlan, preference: &EncodeGpuPreference) {
+    let Some(best) = plan.best() else {
+        tracing::info!(
+            rungs = plan.ladder.len(),
+            "rudp encode: no probe data for scoring — vendor ladder"
+        );
+        return;
+    };
+    let reasons: Vec<&str> = best.reasons.iter().map(|r| reason_label(*r)).collect();
+    tracing::info!(
+        gpu = %best.gpu_name,
+        node = %best.node,
+        backend = best.backend.as_str(),
+        codec = best.codec.as_str(),
+        path = match best.path {
+            EncodeCopyPath::ZeroCopy => "zero-copy",
+            EncodeCopyPath::Upload => "upload",
+        },
+        score = best.score,
+        reasons = %reasons.join(", "),
+        encode_gpu = preference.as_config_str(),
+        preference_unmet = plan.ranking.preference_unmet,
+        rungs = plan.ladder.len(),
+        "rudp encode: GPU plan"
+    );
 }
 
 struct FramePipelineCtx {
@@ -875,6 +948,8 @@ struct ActiveEncoder {
     /// Wire codec byte of the encoder actually running (see [`codec_to_wire`]).
     codec: u8,
     opened_at: Instant,
+    /// Status label (backend / codec / size / GPU) without the upload path.
+    label: String,
 }
 
 /// Encode state for one subscribed output (sizes differ per monitor, and a
@@ -886,6 +961,29 @@ struct OutputPipe {
     encode_mode: Option<EncodeMode>,
     /// Last [`FramePipelineCtx::prefs_gen`] applied to this pipe.
     applied_prefs_gen: u64,
+    /// Consecutive NV12 frames the encoder failed; at
+    /// [`NV12_FAILURE_LATCH`] the output goes back to XRGB export.
+    nv12_failures: u32,
+    /// Last reported upload path (logged on change).
+    upload_path: Option<metis_encode::UploadPath>,
+}
+
+/// NV12 export frames failing in a row before the output falls back to XRGB.
+const NV12_FAILURE_LATCH: u32 = 3;
+
+impl OutputPipe {
+    /// Count an encode failure; switch the output's export to XRGB once NV12
+    /// frames keep failing.
+    fn note_frame_failure(&mut self, hub: &StreamExportHub, frame: &ExportedFrame, err: &str) {
+        if frame.fourcc != metis_encode::DRM_FORMAT_NV12 {
+            return;
+        }
+        self.nv12_failures = self.nv12_failures.saturating_add(1);
+        if self.nv12_failures >= NV12_FAILURE_LATCH {
+            self.nv12_failures = 0;
+            hub.disable_nv12_export(&frame.output_name, err);
+        }
+    }
 }
 
 impl OutputPipe {
@@ -978,6 +1076,18 @@ impl WarnLimiter {
 fn frame_pipeline_loop(ctx: FramePipelineCtx) {
     tracing::info!("rudp host: frame pipeline started (encoders open when a client connects)");
     ctx.set_status("idle (no client)");
+    // Warm the encode GPU cache before the first client: a cold probe costs a
+    // few seconds (once per driver / FFmpeg update), and the first open
+    // waits on it otherwise.
+    let probe_node = ctx.render_node_path.to_string_lossy().into_owned();
+    if let Err(err) = std::thread::Builder::new()
+        .name("metis-gpu-probe".into())
+        .spawn(move || {
+            metis_encode::refresh_encode_gpus(&probe_node, false);
+        })
+    {
+        tracing::warn!(%err, "rudp host: could not start GPU probe thread");
+    }
     let mut last_log = Instant::now();
     let mut fps = 0u32;
     let mut last: Option<(u64, u32, u32, usize)> = None;
@@ -1163,11 +1273,16 @@ fn frame_pipeline_loop(ctx: FramePipelineCtx) {
             if let Some((seq, w, h, planes)) = last
                 && fps > 0
             {
+                // Base label only — the latency suffix is rebuilt each second.
                 let active = ctx
                     .encode_status
                     .lock()
                     .ok()
-                    .and_then(|g| g.clone())
+                    .and_then(|g| {
+                        g.as_deref()
+                            .and_then(|s| s.split(" | ").next())
+                            .map(str::to_owned)
+                    })
                     .unwrap_or_else(|| "none".into());
                 let fence_us = ctx.last_fence_us.load(Ordering::Relaxed);
                 let encode_us = ctx.last_encode_us.load(Ordering::Relaxed);
@@ -1286,6 +1401,9 @@ fn start_frame(
                     info.width,
                     info.height
                 );
+                if let Some(gpu) = gpu_name_for(&info.device) {
+                    label = format!("{label} on {gpu}");
+                }
                 if multi {
                     label = format!("{label} [{}]", frame.output_name);
                 }
@@ -1296,14 +1414,16 @@ fn start_frame(
                     "rudp encode: encoder ready"
                 );
                 let codec = codec_to_wire(info.codec);
-                ctx.set_status(label);
+                ctx.set_status(label.clone());
                 ctx.set_error(None);
+                pipe.upload_path = None;
                 pipe.encoder = Some(ActiveEncoder {
                     enc,
                     width: frame.width,
                     height: frame.height,
                     codec,
                     opened_at: now,
+                    label,
                 });
             }
             Err(EncodeError::Cancelled) => return false,
@@ -1454,6 +1574,20 @@ fn finish_frame(
             publish_packets(frame, active.codec, packets, &ctx.video, &ctx.bytes_encoded);
             ctx.last_ipc_us
                 .store(active.enc.ipc_latency_us().unwrap_or(0), Ordering::Relaxed);
+            if let Some(path) = active.enc.upload_path()
+                && Some(path) != pipe.upload_path
+            {
+                tracing::info!(
+                    output = %frame.output_name,
+                    encoder = %active.enc.info().encoder_name,
+                    input = if frame.fourcc == metis_encode::DRM_FORMAT_NV12 { "nv12" } else { "xrgb" },
+                    path = path.as_str(),
+                    "rudp encode: frame upload path"
+                );
+                ctx.set_status(format!("{} · {}", active.label, path.as_str()));
+                pipe.upload_path = Some(path);
+            }
+            pipe.nv12_failures = 0;
             ctx.frames_encoded.fetch_add(1, Ordering::Relaxed);
             pipe.supervisor
                 .record_success(now.duration_since(active.opened_at));
@@ -1462,6 +1596,8 @@ fn finish_frame(
         Err(err) if pipe.encoder.as_ref().is_some_and(|a| !a.enc.is_healthy()) => {
             let msg = err.to_string();
             pipe.encoder = None;
+            pipe.upload_path = None;
+            pipe.note_frame_failure(&ctx.hub, frame, &msg);
             if ctx.stop.load(Ordering::Relaxed) {
                 return false;
             }
@@ -1488,6 +1624,7 @@ fn finish_frame(
         }
         Err(err) => {
             let msg = err.to_string();
+            pipe.note_frame_failure(&ctx.hub, frame, &msg);
             if warn_limiter.should_log(&msg) {
                 tracing::warn!(
                     output = %frame.output_name,

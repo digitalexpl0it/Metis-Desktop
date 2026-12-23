@@ -309,6 +309,66 @@ so **Performance** now uses the isolated worker like every other preset.
 forces the inline path for A/B tests. A live HUD reading (`ipc` µs, ring
 overwrites) on a 1080p60 / 4K60 hardware session is still to be recorded.
 
+### Metis Viewer present path (2026-12-22)
+
+Decode used to run on the GTK main thread, after an 8 ms event poll. Each
+stream now has a `metis-viewer-decode` thread; AUs are moved to it (no copy)
+and only the newest decoded picture is handed to GTK.
+
+| Step per frame | Before (HW decode) | Now: VAAPI | Now: NVDEC / software |
+|----------------|--------------------|------------|-----------------------|
+| GPU → CPU download | `av_hwframe_transfer_data` | none (DRM PRIME export) | `av_hwframe_transfer_data` (NVDEC) |
+| YUV → RGBA | swscale into a scratch frame | GPU shader in GTK | swscale straight into a pooled buffer |
+| Copy into a `Vec` | row copy, new allocation | none | none (buffer pool) |
+| Hand-off to GTK | `glib::Bytes::from` (copy) | `GdkDmabufTexture` | `Bytes::from_owned` (no copy) |
+| CPU → GPU upload | GTK texture upload | none | GTK texture upload |
+
+At 4K the CPU path moved ~33 MB of RGBA per frame three to four times; VAAPI
+now moves none and NVDEC/software one. Previously VAAPI never opened at all
+(`h264_vaapi` is an encoder, not a decoder), so Intel/AMD Viewers decoded in
+software.
+
+Colour: Metis hosts send BT.601 narrow-range YUV of sRGB pixels and tag every
+bitstream with it (CICP 1 / 13 / 6, limited; swscale and `scale_vaapi` are
+pinned to that matrix). Older hosts sent the same untagged, so untagged
+streams fall back to it. The dmabuf texture carries the tags as a CICP colour
+state, and the CPU path builds swscale from them; on Intel VAAPI a GPU
+readback of the zero-copy texture is within 2 levels of the software decode
+(`cargo test -p metis-viewer -- --ignored present_vaapi --nocapture`). Encoder
+tags are checked end to end by `soft_h264_tags_bt601_limited_srgb` and, on
+GPUs, `cargo test -p metis-encode -- --ignored hw_color`.
+
+### Metis Remote host encode path (2026-12-22)
+
+Hardware zero-copy never engaged before this change: the DRM_PRIME frames
+context was built on the VAAPI / CUDA device, which FFmpeg rejects, so every
+hardware encode mapped the XRGB buffer and ran swscale on the CPU. The
+compositor now converts to NV12 on the GPU (two shader passes into R8 / GR88
+views of one LINEAR buffer) and exports that instead.
+
+| Step per frame | Before (any HW encoder) | NV12 + VAAPI H.264 | NV12 + NVENC / VAAPI HEVC·AV1 | NV12 + software |
+|----------------|-------------------------|--------------------|-------------------------------|-----------------|
+| RGB → YUV | swscale on the CPU | GPU shader in the compositor | GPU shader | GPU shader |
+| CPU read of the frame | full XRGB mmap | none (VA surface import) | NV12 mmap | NV12 mmap |
+| Upload to the encoder | `av_hwframe_transfer_data` | none | `av_hwframe_transfer_data` | none (planes deinterleaved by swscale) |
+
+NV12 is 1.5 bytes/pixel against XRGB's 4, so even the one-copy paths move
+~62% less data; at 4K that is ~12 MB instead of ~33 MB per frame, with no CPU
+colour conversion. Cost on the compositor side is two small draws on the
+already-composed frame. Paths are reported live in the encode status
+(`zero-copy` / `upload` / `cpu`).
+
+With several GPUs, the host scores each GPU × backend × codec from a cached
+probe (`metis-encode-probe gpus`, re-run only after a driver / FFmpeg change)
+and prefers zero-copy on the GPU that composes the desktop; picking a
+different GPU always means a copy across the bus, so it only wins when the
+render GPU can't encode the codec.
+
+Hardware checks (Intel UHD, Comet Lake; `METIS_TEST_RENDER_NODE=/dev/dri/renderD129`):
+`cargo test -p metis-compositor -- --ignored gpu_` (conversion within ±1 of
+BT.601 limited; NV12 export → `h264_vaapi` zero-copy) and
+`cargo test -p metis-encode --test worker_smoke -- --ignored scored_ladder`.
+
 ---
 
 ## Measurement checklist

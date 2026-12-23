@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Metis Remote (RUDP) video decode (H.264/HEVC via FFmpeg VAAPI/NVDEC/soft → RGBA)"
+description = "Metis Remote (RUDP) video decode (H.264/HEVC/AV1 via FFmpeg VAAPI/NVDEC/soft → dmabuf or RGBA)"
 
 [dependencies]
 thiserror = { workspace = true }
@@ -12,6 +12,10 @@ tracing = { workspace = true }
 metis-encode = { workspace = true }
 # System FFmpeg — software decode + swscale to RGBA.
 ffmpeg-next = { version = "8", default-features = false, features = ["codec", "format", "software-scaling"] }
+
+[features]
+# Exposes `metis_decode::testing` (tiny H.264 AU) to other crates' tests.
+test-util = []
 
 [dev-dependencies]
 serde_json = { workspace = true }

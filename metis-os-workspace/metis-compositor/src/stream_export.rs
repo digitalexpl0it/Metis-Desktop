@@ -50,6 +50,7 @@ use smithay::utils::{Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::render::CLEAR_COLOR;
 use crate::state::MetisState;
+use crate::stream_nv12::{self, NV12_FOURCC, Nv12Error, Nv12Target};
 
 /// Pool slots held while encode / hub still own a frame. Three was tight when
 /// multi-output `take_latest_all` held one BO per output during a slow encode
@@ -67,6 +68,23 @@ pub const DAMAGE_RECT_CAP: usize = 32;
 /// Phase 24 G: keep display-rate export briefly after a full/forced frame under
 /// Performance / High so shallow DRM-empty frames do not stall the stream.
 pub const FULL_RATE_STICKY_MS: u64 = 250;
+
+/// `METIS_EXPORT_NV12=0` (or `false` / `no` / `off`) keeps the XRGB export.
+fn nv12_allowed_by_env() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        let allowed = std::env::var("METIS_EXPORT_NV12").map_or(true, |v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
+        if !allowed {
+            tracing::info!("stream export: NV12 export disabled by METIS_EXPORT_NV12");
+        }
+        allowed
+    })
+}
 
 fn mono_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -238,6 +256,8 @@ struct PoolSlot {
     dmabuf: Dmabuf,
     width: u32,
     height: u32,
+    /// NV12 pools: plane views of `dmabuf` for the conversion passes.
+    nv12: Option<Nv12Target>,
 }
 
 struct PoolState {
@@ -272,21 +292,25 @@ impl PoolState {
         }
     }
 
+    /// `count` XRGB compose slots: [`POOL_SIZE`] when they are published, one
+    /// when an NV12 conversion is published instead (the slot is free again
+    /// as soon as the conversion is queued, and stays the sticky slot).
     fn ensure(
         &mut self,
         gbm: &GbmDevice<DrmDeviceFd>,
         width: u32,
         height: u32,
+        count: usize,
         _preferred_modifiers: &[Modifier],
     ) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err("zero-sized stream export buffer".into());
         }
-        let needs_rebuild = self.slots.len() != POOL_SIZE
+        let needs_rebuild = self.slots.len() != count
             || self
                 .slots
                 .iter()
-                .any(|s| s.width != width || s.height != height);
+                .any(|s| s.width != width || s.height != height || s.nv12.is_some());
         if !needs_rebuild {
             return Ok(());
         }
@@ -302,7 +326,7 @@ impl PoolState {
         // aborted the DRM session (blank screen after wallpaper).
         let linear = [Modifier::Linear];
 
-        for _ in 0..POOL_SIZE {
+        for _ in 0..count {
             let dmabuf = allocator
                 .create_buffer(width, height, self.fourcc, &linear)
                 .or_else(|_| allocator.create_buffer(width, height, Fourcc::Argb8888, &linear))
@@ -320,6 +344,7 @@ impl PoolState {
                 dmabuf,
                 width,
                 height,
+                nv12: None,
             });
             self.busy.push(false);
             tracing::debug!(?got_mod, "stream export: pool slot allocated");
@@ -328,11 +353,55 @@ impl PoolState {
             width,
             height,
             fourcc = ?self.fourcc,
-            modifier = ?AllocBuffer::format(&self.slots[0].dmabuf).modifier,
-            pool = POOL_SIZE,
+            pool = count,
             "stream export: GBM dmabuf pool ready (LINEAR only for encode)"
         );
         Ok(())
+    }
+
+    /// NV12 pool: [`POOL_SIZE`] padded LINEAR `R8` buffers for a
+    /// `width × height` output (see [`crate::stream_nv12`]).
+    fn ensure_nv12(
+        &mut self,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Nv12Error> {
+        let ready = self.slots.len() == POOL_SIZE
+            && self
+                .slots
+                .iter()
+                .all(|s| s.nv12.as_ref().is_some_and(|t| t.matches(width, height)));
+        if ready {
+            return Ok(());
+        }
+        self.slots.clear();
+        self.busy.clear();
+        self.sticky_slot = None;
+        self.fourcc = Fourcc::R8;
+        let mut allocator =
+            DmabufAllocator(GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING));
+        for _ in 0..POOL_SIZE {
+            let target = Nv12Target::allocate(&mut allocator, width, height)?;
+            self.slots.push(PoolSlot {
+                dmabuf: target.buffer().clone(),
+                width,
+                height,
+                nv12: Some(target),
+            });
+            self.busy.push(false);
+        }
+        tracing::info!(
+            width,
+            height,
+            pool = POOL_SIZE,
+            "stream export: NV12 pool ready (LINEAR R8, BT.601 limited)"
+        );
+        Ok(())
+    }
+
+    fn nv12_target(pool: &Arc<Mutex<PoolState>>, idx: usize) -> Option<Nv12Target> {
+        pool.lock().ok()?.slots.get(idx)?.nv12.clone()
     }
 
     /// Acquire a free pool slot. Returns `None` if all slots are busy (skip frame).
@@ -401,6 +470,10 @@ pub struct StreamExportHub {
     wake_tx: Mutex<Option<SyncSender<()>>>,
     /// Per-output GBM pool (sizes differ between monitors).
     pools: Mutex<HashMap<String, Arc<Mutex<PoolState>>>>,
+    /// Per-output NV12 conversion pool (published instead of the XRGB slot).
+    nv12_pools: Mutex<HashMap<String, Arc<Mutex<PoolState>>>>,
+    /// Outputs whose NV12 export failed — they publish XRGB until disarm.
+    nv12_off: Mutex<HashSet<String>>,
     /// Per-output persistent scene-damage tracker.
     damage: Mutex<HashMap<String, ExportDamageState>>,
     debug_join: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -428,6 +501,8 @@ impl StreamExportHub {
             latest: Mutex::new(HashMap::new()),
             wake_tx: Mutex::new(None),
             pools: Mutex::new(HashMap::new()),
+            nv12_pools: Mutex::new(HashMap::new()),
+            nv12_off: Mutex::new(HashSet::new()),
             damage: Mutex::new(HashMap::new()),
             debug_join: Mutex::new(None),
         }
@@ -525,6 +600,9 @@ impl StreamExportHub {
                 latest.retain(|name, _| next.contains(name));
             }
             if let Ok(mut pools) = self.pools.lock() {
+                pools.retain(|name, _| next.contains(name));
+            }
+            if let Ok(mut pools) = self.nv12_pools.lock() {
                 pools.retain(|name, _| next.contains(name));
             }
             if let Ok(mut damage) = self.damage.lock() {
@@ -657,6 +735,48 @@ impl StreamExportHub {
         ))
     }
 
+    /// NV12 pool for `output_name`, created on first use.
+    fn nv12_pool_for(&self, output_name: &str) -> Option<Arc<Mutex<PoolState>>> {
+        let mut pools = self.nv12_pools.lock().ok()?;
+        Some(Arc::clone(
+            pools
+                .entry(output_name.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(PoolState::new()))),
+        ))
+    }
+
+    /// True while `output_name` should publish NV12 (not switched off by
+    /// `METIS_EXPORT_NV12=0` or an earlier failure).
+    pub fn nv12_active(&self, output_name: &str) -> bool {
+        nv12_allowed_by_env()
+            && self
+                .nv12_off
+                .lock()
+                .is_ok_and(|off| !off.contains(output_name))
+    }
+
+    /// Switch `output_name` back to XRGB export until the next disarm (GL /
+    /// GBM rejected the NV12 targets, or the encoder rejected NV12 frames).
+    /// The next frame is forced full.
+    pub fn disable_nv12_export(&self, output_name: &str, reason: &str) {
+        let newly = self
+            .nv12_off
+            .lock()
+            .is_ok_and(|mut off| off.insert(output_name.to_string()));
+        if !newly {
+            return;
+        }
+        if let Ok(mut pools) = self.nv12_pools.lock() {
+            pools.remove(output_name);
+        }
+        tracing::warn!(
+            output = output_name,
+            reason,
+            "stream export: NV12 export off for this output — publishing XRGB"
+        );
+        self.request_full_frame();
+    }
+
     /// Arm export and return a wake receiver. Read frames via
     /// [`Self::take_latest_all`] / [`Self::take_latest_output`].
     pub fn arm(&self) -> Receiver<()> {
@@ -693,6 +813,12 @@ impl StreamExportHub {
         }
         if let Ok(mut pools) = self.pools.lock() {
             pools.clear();
+        }
+        if let Ok(mut pools) = self.nv12_pools.lock() {
+            pools.clear();
+        }
+        if let Ok(mut off) = self.nv12_off.lock() {
+            off.clear();
         }
         tracing::info!("stream export: disarmed");
     }
@@ -875,12 +1001,29 @@ pub fn maybe_export_frame(
         return;
     }
 
+    let mut nv12_pool = None;
+    if state.stream_export.nv12_active(output_name.as_str())
+        && let Some(pool) = state.stream_export.nv12_pool_for(output_name.as_str())
+    {
+        let ensured = pool
+            .lock()
+            .map_err(|_| Nv12Error::Layout("pool lock poisoned".into()))
+            .and_then(|mut p| p.ensure_nv12(&gbm, width, height));
+        match ensured {
+            Ok(()) => nv12_pool = Some(pool),
+            Err(err) => state
+                .stream_export
+                .disable_nv12_export(output_name.as_str(), &err.to_string()),
+        }
+    }
+
     let mods = preferred_modifiers_for_export(state);
+    let compose_slots = if nv12_pool.is_some() { 1 } else { POOL_SIZE };
     {
         let Ok(mut pool) = pool_arc.lock() else {
             return;
         };
-        if let Err(err) = pool.ensure(&gbm, width, height, &mods) {
+        if let Err(err) = pool.ensure(&gbm, width, height, compose_slots, &mods) {
             tracing::warn!(%err, "stream export: pool ensure failed");
             return;
         }
@@ -919,6 +1062,23 @@ pub fn maybe_export_frame(
         state.stream_export.request_full_frame();
         state.schedule_redraw();
         return;
+    };
+    // The NV12 slot is what the encoder holds; take it before damage is
+    // consumed so a full pool skips cleanly.
+    let nv12_slot = match nv12_pool.as_ref() {
+        None => None,
+        Some(pool) => match PoolState::acquire(pool, false)
+            .and_then(|(_, guard, idx)| Some((PoolState::nv12_target(pool, idx)?, guard)))
+        {
+            Some(slot) => Some(slot),
+            None => {
+                tracing::debug!("stream export: NV12 pool exhausted — force retry");
+                drop(slot_guard);
+                state.stream_export.request_full_frame();
+                state.schedule_redraw();
+                return;
+            }
+        },
     };
     let sticky_reused = prefer_sticky
         && pool_arc
@@ -1091,28 +1251,74 @@ pub fn maybe_export_frame(
         render_sync
     };
 
-    let fence = sync.export();
-    let (fds, offsets, strides) = match dup_planes(&dmabuf) {
-        Ok(v) => v,
-        Err(err) => {
-            tracing::warn!(%err, "stream export: plane export failed");
-            state.stream_export.request_full_frame();
-            state.schedule_redraw();
-            return;
+    // NV12: convert the composed slot and publish the NV12 buffer; the XRGB
+    // slot is released at once (later GL work on it is ordered after the
+    // conversion) but stays sticky for sparse compose.
+    let nv12 = nv12_slot.and_then(|(mut target, guard)| {
+        let converted = stream_nv12::convert(renderer, &dmabuf, &mut target)
+            .and_then(|sync| Ok((target.export_planes()?, sync)));
+        match converted {
+            Ok((planes, sync)) => Some((planes, target.pitch(), sync, guard)),
+            Err(err) => {
+                state
+                    .stream_export
+                    .disable_nv12_export(output_name.as_str(), &err.to_string());
+                None
+            }
+        }
+    });
+    PoolState::note_published_slot(&pool_arc, slot_index);
+    let (fds, offsets, strides, stride, fourcc, modifier, sync, guard, published_slot) = match nv12
+    {
+        Some(((fds, offsets, strides), pitch, nv12_sync, nv12_guard)) => {
+            drop(slot_guard);
+            (
+                fds,
+                offsets,
+                strides,
+                pitch,
+                NV12_FOURCC,
+                u64::from(Modifier::Linear),
+                nv12_sync,
+                nv12_guard,
+                None,
+            )
+        }
+        None => {
+            let (fds, offsets, strides) = match dup_planes(&dmabuf) {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(%err, "stream export: plane export failed");
+                    state.stream_export.request_full_frame();
+                    state.schedule_redraw();
+                    return;
+                }
+            };
+            let fmt = AllocBuffer::format(&dmabuf);
+            let stride = strides.first().copied().unwrap_or(width.saturating_mul(4));
+            (
+                fds,
+                offsets,
+                strides,
+                stride,
+                fmt.code as u32,
+                fmt.modifier.into(),
+                sync,
+                slot_guard,
+                Some(slot_index),
+            )
         }
     };
-    let fmt = AllocBuffer::format(&dmabuf);
-    let stride = strides.first().copied().unwrap_or(width.saturating_mul(4));
+    let fence = sync.export();
     let seq = state.stream_export.seq.fetch_add(1, Ordering::Relaxed) + 1;
-    PoolState::note_published_slot(&pool_arc, slot_index);
     let frame = ExportedFrame {
         seq,
         output_name: output_name.to_string(),
         width,
         height,
         stride,
-        fourcc: fmt.code as u32,
-        modifier: fmt.modifier.into(),
+        fourcc,
+        modifier,
         fds,
         offsets,
         strides,
@@ -1121,8 +1327,8 @@ pub fn maybe_export_frame(
         force_epoch: forced.then_some(forced_epoch),
         fence,
         sync,
-        _slot_guard: Some(slot_guard),
-        slot_index: Some(slot_index),
+        _slot_guard: Some(guard),
+        slot_index: published_slot,
     };
     if frame.damage_full {
         state.stream_export.note_full_export();

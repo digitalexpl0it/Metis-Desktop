@@ -3181,7 +3181,9 @@ name = "metis-encode"
 version = "0.1.34"
 dependencies = [
  "ffmpeg-next",
+ "gbm",
  "libc",
+ "metis-config",
  "metis-protocol",
  "serde",
  "serde_json",

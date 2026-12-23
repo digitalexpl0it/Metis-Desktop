@@ -9,6 +9,12 @@
 //!   Exit 0 = open OK, 1 = unavailable / error, 2 = bad arguments.
 //! - `metis-encode-probe worker <fd>` — serve encode requests on socket `fd`
 //!   (spawned by `metis_encode::open_isolated_encoder`).
+//! - `metis-encode-probe vpp <render_node>` — exit 0 when the VAAPI video
+//!   processor (`scale_vaapi`) works there.
+//! - `metis-encode-probe gpus [render_node] [--force]` — refresh
+//!   `$XDG_CACHE_HOME/metis/encode-gpus.json` (probing only GPUs whose
+//!   driver / FFmpeg changed, or all with `--force`) and print it as JSON.
+//!   Settings runs this for "Probe GPUs".
 
 use metis_encode::{
     EncodeError, EncoderBackend, EncoderConfig, FfmpegHwEncoder, FfmpegSoftEncoder, RudpCodec,
@@ -29,7 +35,9 @@ fn usage_exit(msg: &str) -> ! {
     eprintln!("metis-encode-probe: {msg}");
     eprintln!(
         "usage: metis-encode-probe <vaapi|nvenc|soft> <h264|hevc|av1> <width> <height> <render_node>\n       \
-         metis-encode-probe worker <fd>"
+         metis-encode-probe worker <fd>\n       \
+         metis-encode-probe vpp <render_node>\n       \
+         metis-encode-probe gpus [render_node] [--force]"
     );
     std::process::exit(2);
 }
@@ -55,7 +63,57 @@ fn main() {
         // run_worker drops its encoder (CUDA / VA contexts) before returning.
         hard_exit(metis_encode::run_worker(fd));
     }
-    probe_main(&args);
+    match args.first().map(String::as_str) {
+        Some("vpp") => vpp_main(args.get(1)),
+        Some("gpus") => gpus_main(&args[1..]),
+        _ => probe_main(&args),
+    }
+}
+
+fn vpp_main(render_node: Option<&String>) -> ! {
+    let Some(node) = render_node else {
+        usage_exit("vpp requires a render node");
+    };
+    let code = match metis_encode::probe_vaapi_vpp_in_process(node) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("metis-encode-probe: {err}");
+            1
+        }
+    };
+    hard_exit(code);
+}
+
+fn gpus_main(args: &[String]) -> ! {
+    init_worker_logging();
+    let force = args.iter().any(|a| a == "--force");
+    let node = args
+        .iter()
+        .find(|a| a.starts_with("/dev/dri/"))
+        .cloned()
+        .or_else(|| metis_config::load_encode_gpu_cache().and_then(|c| c.render_node))
+        .or_else(|| {
+            let gpus = metis_encode::enumerate_gpus();
+            gpus.iter()
+                .find(|g| g.boot_vga)
+                .or(gpus.first())
+                .map(|g| g.node.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| usage_exit("no render node found"));
+    let cache = metis_encode::refresh_encode_gpus(&node, force);
+    let code = match serde_json::to_string_pretty(&cache) {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(err) => {
+            eprintln!("metis-encode-probe: {err}");
+            1
+        }
+    };
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    hard_exit(code);
 }
 
 fn probe_main(args: &[String]) -> ! {

@@ -6,7 +6,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use metis_config::{RudpConfig, RudpEncoderBackend, RudpStreamQuality, RudpVideoCodec};
+use gtk::{gio, glib};
+use metis_config::{
+    EncodeCopyPath, EncodeGpuCache, EncodeGpuPreference, EncodeReason, EncodeScoreInput,
+    RudpConfig, RudpEncoderBackend, RudpStreamQuality, RudpVideoCodec,
+};
 use metis_i18n::tr;
 use metis_remote::AccountInfo;
 
@@ -147,8 +151,10 @@ pub fn build() -> gtk::Widget {
     let (enc_card, enc_body) =
         ui::section_with_icon(&tr("Hardware encode"), "video-display-symbolic");
     let enc_hint = gtk::Label::new(Some(&tr(
-        "Auto uses the desktop's render GPU (VAAPI on Intel/AMD, NVENC on NVIDIA) \
-         and falls back between them. Default is H.264 (widely available). Encoding \
+        "Auto picks the best GPU from a one-time capability probe: your preferred \
+         codec first, then zero-copy on the GPU that draws the desktop, without \
+         waking a sleeping discrete GPU on battery — and falls back between GPUs. \
+         Default is H.264 (widely available). Encoding \
          runs in a separate sandboxed process and only while a client is connected — \
          a driver fault restarts the encoder, never the desktop. Requires system \
          FFmpeg with VAAPI and/or NVENC. Preferring AV1 on Auto tries GPU AV1, then \
@@ -187,9 +193,9 @@ pub fn build() -> gtk::Widget {
     encoder_dd.set_selected(encoder_backend_index(cfg.borrow().encoder));
     encoder_dd.set_halign(gtk::Align::End);
     encoder_dd.set_tooltip_text(Some(&tr(
-        "Auto: VAAPI on Intel/AMD (including LattePanda), NVENC only if an NVIDIA \
-         render node is present. VAAPI / NVENC force that backend. Software is \
-         CPU AV1 only (heavy).",
+        "Auto: every probed GPU, VAAPI on Intel/AMD and NVENC on NVIDIA, scored as \
+         the Encode plan shows. VAAPI / NVENC force that backend. Software encodes \
+         on the CPU (heavy).",
     )));
     enc_body.append(&ui::row(&tr("Encoder"), &encoder_dd));
 
@@ -205,6 +211,41 @@ pub fn build() -> gtk::Widget {
     )));
     enc_body.append(&ui::row(&tr("Preferred codec"), &codec_dd));
 
+    let gpu_model = gtk::StringList::new(&[]);
+    let gpu_dd = gtk::DropDown::new(Some(gpu_model.clone()), None::<gtk::Expression>);
+    gpu_dd.set_halign(gtk::Align::End);
+    gpu_dd.set_tooltip_text(Some(&tr(
+        "Which GPU encodes the stream. Auto scores every probed GPU: the preferred \
+         codec first, then zero-copy on the GPU that draws the desktop, and it avoids \
+         waking a sleeping discrete GPU on battery.",
+    )));
+    let gpu_choices: Rc<RefCell<Vec<EncodeGpuPreference>>> = Rc::new(RefCell::new(Vec::new()));
+    let gpu_filling = Rc::new(Cell::new(false));
+    fill_gpu_choices(
+        &gpu_dd,
+        &gpu_model,
+        &gpu_choices,
+        &gpu_filling,
+        &cfg.borrow().encode_gpu,
+        metis_config::load_encode_gpu_cache().as_ref(),
+    );
+    enc_body.append(&ui::row(&tr("Encode GPU"), &gpu_dd));
+
+    let probe_btn = gtk::Button::with_label(&tr("Probe GPUs"));
+    probe_btn.set_halign(gtk::Align::End);
+    probe_btn.set_tooltip_text(Some(&tr(
+        "Re-check which codecs each GPU can encode. Runs in a sandboxed helper and \
+         briefly wakes a sleeping discrete GPU. The host also probes by itself after \
+         a driver or FFmpeg update.",
+    )));
+    enc_body.append(&ui::row(&tr("GPU capabilities"), &probe_btn));
+    let probe_status = gtk::Label::new(None);
+    probe_status.set_xalign(0.0);
+    probe_status.set_wrap(true);
+    probe_status.add_css_class("metis-settings-hint");
+    probe_status.set_visible(false);
+    enc_body.append(&probe_status);
+
     let bitrate = gtk::SpinButton::with_range(500.0, 200_000.0, 500.0);
     bitrate.set_digits(0);
     bitrate.set_value(f64::from(cfg.borrow().bitrate_kbps));
@@ -214,9 +255,7 @@ pub fn build() -> gtk::Widget {
     enc_body.append(&ui::row(&tr("Bitrate (kbps)"), &bitrate));
 
     let encode_hint = gtk::Label::new(None);
-    encode_hint.set_xalign(0.0);
-    encode_hint.add_css_class("metis-settings-value");
-    enc_body.append(&readout_row(&tr("Encode plan"), &encode_hint));
+    enc_body.append(&wrapped_readout(&tr("Encode plan"), &encode_hint));
     content.append(&enc_card);
 
     let (acct_card, acct_body) =
@@ -267,7 +306,10 @@ pub fn build() -> gtk::Widget {
             } else {
                 status.set_text(&tr("Stopped"));
             }
-            encode_hint.set_text(&encode_plan_text(&c));
+            encode_hint.set_text(&encode_plan_text(
+                &c,
+                metis_config::load_encode_gpu_cache().as_ref(),
+            ));
             conn_addr.set_text(&rudp_connection_address(c.port));
             match metis_config::read_rudp_host_fingerprint() {
                 Some(fp) => fingerprint.set_text(&fp),
@@ -539,6 +581,74 @@ pub fn build() -> gtk::Widget {
     {
         let cfg = cfg.clone();
         let persist_encode = persist_encode_debounced.clone();
+        let gpu_choices = gpu_choices.clone();
+        let gpu_filling = gpu_filling.clone();
+        gpu_dd.connect_selected_notify(move |dd| {
+            if gpu_filling.get() {
+                return;
+            }
+            let Some(pref) = usize::try_from(dd.selected())
+                .ok()
+                .and_then(|i| gpu_choices.borrow().get(i).cloned())
+            else {
+                return;
+            };
+            if cfg.borrow().encode_gpu != pref {
+                cfg.borrow_mut().encode_gpu = pref;
+                persist_encode();
+            }
+        });
+    }
+    {
+        let cfg = cfg.clone();
+        let refresh_status = refresh_status.clone();
+        let gpu_dd = gpu_dd.clone();
+        probe_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            show_probe_status(&probe_status, &tr("Probing GPUs…"), false);
+            let btn = btn.clone();
+            let cfg = cfg.clone();
+            let refresh_status = refresh_status.clone();
+            let gpu_dd = gpu_dd.clone();
+            let gpu_model = gpu_model.clone();
+            let gpu_choices = gpu_choices.clone();
+            let gpu_filling = gpu_filling.clone();
+            let probe_status = probe_status.clone();
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(run_gpu_probe)
+                    .await
+                    .unwrap_or_else(|_| Err(tr("GPU probe stopped unexpectedly.")));
+                let cache = metis_config::load_encode_gpu_cache();
+                match (&result, &cache) {
+                    (Err(err), _) => show_probe_status(&probe_status, err, true),
+                    (Ok(()), Some(cache)) => {
+                        let encoders = cache.gpus.iter().filter(|g| g.can_encode()).count();
+                        let text = tr("Found {n} GPU(s) that can encode.")
+                            .replace("{n}", &encoders.to_string());
+                        show_probe_status(&probe_status, &text, false);
+                    }
+                    (Ok(()), None) => show_probe_status(
+                        &probe_status,
+                        &tr("The probe finished but wrote no results."),
+                        true,
+                    ),
+                }
+                fill_gpu_choices(
+                    &gpu_dd,
+                    &gpu_model,
+                    &gpu_choices,
+                    &gpu_filling,
+                    &cfg.borrow().encode_gpu,
+                    cache.as_ref(),
+                );
+                refresh_status();
+                btn.set_sensitive(true);
+            });
+        });
+    }
+    {
+        let cfg = cfg.clone();
+        let persist_encode = persist_encode_debounced.clone();
         bitrate.connect_value_changed(move |sp| {
             let v = sp.value().round() as u32;
             cfg.borrow_mut().bitrate_kbps = v;
@@ -614,7 +724,179 @@ fn codec_from_index(idx: u32) -> RudpVideoCodec {
     }
 }
 
-fn encode_plan_text(cfg: &RudpConfig) -> String {
+/// Rebuild the Encode GPU choices (Auto / Integrated / Discrete, then every
+/// probed GPU that encodes) and select `current`.
+fn fill_gpu_choices(
+    dd: &gtk::DropDown,
+    model: &gtk::StringList,
+    choices: &RefCell<Vec<EncodeGpuPreference>>,
+    filling: &Cell<bool>,
+    current: &EncodeGpuPreference,
+    cache: Option<&EncodeGpuCache>,
+) {
+    let mut list: Vec<(EncodeGpuPreference, String)> = vec![
+        (EncodeGpuPreference::Auto, tr("Auto (recommended)")),
+        (EncodeGpuPreference::Integrated, tr("Integrated GPU")),
+        (EncodeGpuPreference::Discrete, tr("Discrete GPU")),
+    ];
+    for gpu in cache
+        .iter()
+        .flat_map(|c| c.gpus.iter())
+        .filter(|g| g.can_encode())
+    {
+        let node = std::path::Path::new(&gpu.node)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| gpu.node.clone());
+        list.push((
+            EncodeGpuPreference::Node(gpu.node.clone()),
+            format!("{} ({node})", gpu.name),
+        ));
+    }
+    if let EncodeGpuPreference::Node(node) = current
+        && !list.iter().any(|(p, _)| p == current)
+    {
+        list.push((current.clone(), format!("{node} ({})", tr("not probed"))));
+    }
+    let selected = list.iter().position(|(p, _)| p == current).unwrap_or(0);
+    let labels: Vec<&str> = list.iter().map(|(_, l)| l.as_str()).collect();
+    filling.set(true);
+    model.splice(0, model.n_items(), &labels);
+    dd.set_selected(u32::try_from(selected).unwrap_or(0));
+    *choices.borrow_mut() = list.into_iter().map(|(p, _)| p).collect();
+    filling.set(false);
+}
+
+fn show_probe_status(label: &gtk::Label, text: &str, error: bool) {
+    label.set_text(text);
+    if error {
+        label.remove_css_class("metis-settings-hint");
+        label.add_css_class("metis-settings-error");
+    } else {
+        label.remove_css_class("metis-settings-error");
+        label.add_css_class("metis-settings-hint");
+    }
+    label.set_visible(true);
+}
+
+/// `metis-encode-probe gpus --force` (installed next to Settings, else PATH).
+fn run_gpu_probe() -> Result<(), String> {
+    let bin = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("metis-encode-probe")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("metis-encode-probe"));
+    let output = std::process::Command::new(&bin)
+        .args(["gpus", "--force"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| {
+            tr("Could not run {bin}: {err}")
+                .replace("{bin}", &bin.display().to_string())
+                .replace("{err}", &e.to_string())
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let last = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    Err(format!("{} {last}", tr("GPU probe failed."))
+        .trim()
+        .to_string())
+}
+
+fn codec_label(codec: RudpVideoCodec) -> String {
+    match codec {
+        RudpVideoCodec::H264 => tr("H.264"),
+        RudpVideoCodec::Hevc => tr("HEVC"),
+        RudpVideoCodec::Av1 => tr("AV1"),
+    }
+}
+
+fn reason_text(reason: EncodeReason) -> String {
+    match reason {
+        EncodeReason::PreferredCodec => tr("your preferred codec"),
+        EncodeReason::H264Fallback => tr("preferred codec unavailable, H.264 instead"),
+        EncodeReason::OtherCodec => tr("best codec available"),
+        EncodeReason::ZeroCopy => tr("frames go straight to the encoder"),
+        EncodeReason::RenderGpu => tr("same GPU that draws the desktop"),
+        EncodeReason::SuspendedOnBattery => tr("discrete GPU asleep on battery"),
+    }
+}
+
+/// "Using <GPU> · <codec> · <zero-copy|one copy> — <why>" from the host's
+/// probe cache and the same scoring the host runs; vendor-only text before
+/// the first probe.
+fn encode_plan_text(cfg: &RudpConfig, cache: Option<&EncodeGpuCache>) -> String {
+    let bitrate = format!("{} kbps", cfg.bitrate_kbps);
+    if cfg.encoder == RudpEncoderBackend::Soft {
+        return format!("{}; {bitrate}", tr("Software encode on the CPU"));
+    }
+    let Some(cache) = cache else {
+        return format!(
+            "{}; {bitrate}. {}",
+            vendor_plan_text(cfg),
+            tr("GPU details appear after the host's first probe, or press Probe GPUs.")
+        );
+    };
+    let suspended: Vec<String> = cache
+        .gpus
+        .iter()
+        .filter(|g| metis_config::gpu_runtime_suspended(&g.node))
+        .map(|g| g.node.clone())
+        .collect();
+    let render_node = cache.render_node.clone().or_else(|| {
+        cache
+            .gpus
+            .iter()
+            .find(|g| g.boot_vga)
+            .map(|g| g.node.clone())
+    });
+    let ranking = metis_config::rank_encode_candidates(
+        &cache.gpus,
+        &EncodeScoreInput {
+            backend: cfg.encoder,
+            codec: cfg.codec,
+            preference: &cfg.encode_gpu,
+            render_node: render_node.as_deref(),
+            on_battery: metis_config::on_battery_power(),
+            suspended: &suspended,
+        },
+    );
+    let Some(best) = ranking.best() else {
+        return format!(
+            "{}; {bitrate}",
+            tr("No GPU encoder found — the host falls back to software H.264")
+        );
+    };
+    let path = match best.path {
+        EncodeCopyPath::ZeroCopy => tr("zero-copy"),
+        EncodeCopyPath::Upload => tr("one copy"),
+    };
+    let why: Vec<String> = best.reasons.iter().map(|r| reason_text(*r)).collect();
+    let mut text = format!(
+        "{} {} · {} · {path} — {}; {bitrate}",
+        tr("Using"),
+        best.gpu_name,
+        codec_label(best.codec),
+        why.join(", ")
+    );
+    if ranking.preference_unmet {
+        text = format!(
+            "{} {text}",
+            tr("The selected GPU can't encode here, so the best available one is used.")
+        );
+    }
+    text
+}
+
+fn vendor_plan_text(cfg: &RudpConfig) -> String {
     let backend = match cfg.encoder {
         RudpEncoderBackend::Auto => match metis_config::detect_auto_encoder_backend() {
             RudpEncoderBackend::Nvenc => {
@@ -631,7 +913,23 @@ fn encode_plan_text(cfg: &RudpConfig) -> String {
         RudpVideoCodec::Hevc => tr("prefer HEVC (VAAPI still probes H.264 first)"),
         RudpVideoCodec::Av1 => tr("prefer AV1 (GPU AV1, then CPU AV1, then H.264/HEVC)"),
     };
-    format!("{backend}; {codec}; {} kbps", cfg.bitrate_kbps)
+    format!("{backend}; {codec}")
+}
+
+/// Label over a wrapped value (long text that a one-line readout would cut).
+fn wrapped_readout(label: &str, value: &gtk::Label) -> gtk::Box {
+    let block = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    block.add_css_class("metis-settings-row");
+    let name = gtk::Label::new(Some(label));
+    name.set_xalign(0.0);
+    name.add_css_class("metis-settings-label");
+    block.append(&name);
+    value.set_xalign(0.0);
+    value.set_wrap(true);
+    value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    value.add_css_class("metis-settings-value");
+    block.append(value);
+    block
 }
 
 fn rudp_firewall_status_text(cfg: &RudpConfig) -> (String, bool) {

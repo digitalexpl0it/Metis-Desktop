@@ -87,7 +87,7 @@ pub fn encode_candidates(
 }
 
 /// One rung of the encode ladder: try `codec` on `backend` using `device`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EncodeAttempt {
     pub backend: EncoderBackend,
     pub codec: RudpCodec,

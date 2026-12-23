@@ -17,7 +17,10 @@ use ffmpeg_next::ffi;
 use ffmpeg_next::format::Pixel;
 
 use crate::HwEncoder;
-use crate::convert::{DmabufConverter, check, drain_packets, ensure_ffmpeg};
+use crate::convert::{
+    DmabufConverter, check, drain_packets, ensure_ffmpeg, tag_stream_color_ctx,
+    tag_stream_color_frame,
+};
 use crate::types::{
     EncodeError, EncodeInput, EncodeResult, EncodedPacket, EncoderBackend, EncoderConfig,
     EncoderInfo, RudpCodec,
@@ -238,6 +241,7 @@ impl FfmpegSoftEncoder {
             (*ctx).time_base = ffi::AVRational { num: 1, den: fps };
             (*ctx).framerate = ffi::AVRational { num: fps, den: 1 };
             (*ctx).pix_fmt = Pixel::YUV420P.into();
+            tag_stream_color_ctx(ctx);
             (*ctx).bit_rate = bit_rate;
             let gop_secs = if cfg.gop_secs == 0 {
                 2
@@ -285,6 +289,7 @@ impl FfmpegSoftEncoder {
                     encoder_name: name.to_string(),
                     width: cfg.width,
                     height: cfg.height,
+                    device: String::new(),
                 },
                 ctx,
                 frame,
@@ -305,12 +310,17 @@ impl HwEncoder for FfmpegSoftEncoder {
         &self.info
     }
 
+    fn upload_path(&self) -> Option<crate::UploadPath> {
+        (self.pts > 0).then_some(crate::UploadPath::Cpu)
+    }
+
     fn submit(&mut self, frame: &EncodeInput<'_>) -> EncodeResult<()> {
         // SAFETY: `ctx`, `frame` and `packet` live as long as `self`.
         unsafe {
             self.converter
                 .convert(frame, self.info.width, self.info.height, self.frame)?;
             (*self.frame).pts = self.pts;
+            tag_stream_color_frame(self.frame);
             (*self.frame).pict_type = if self.force_keyframe {
                 ffi::AVPictureType::AV_PICTURE_TYPE_I
             } else {
@@ -433,6 +443,49 @@ mod tests {
         };
         let enc = FfmpegSoftEncoder::open(&cfg).expect("soft H.264 open");
         assert_eq!(enc.info().codec, RudpCodec::H264);
+    }
+
+    /// The bitstream carries the stream colour tags and the pixels really use
+    /// the BT.601 limited matrix.
+    #[test]
+    fn soft_h264_tags_bt601_limited_srgb() {
+        let Some(_) = soft_h264_encoder_name() else {
+            eprintln!("skipped: no software H.264 encoder in FFmpeg");
+            return;
+        };
+        let cfg = EncoderConfig {
+            backend: EncoderBackend::Soft,
+            codec: RudpCodec::H264,
+            width: 64,
+            height: 64,
+            fps_hint: 30,
+            bitrate_kbps: 4_000,
+            gop_secs: 1,
+        };
+        let mut enc = FfmpegSoftEncoder::open(&cfg).expect("soft H.264 open");
+        crate::convert::color_check::encode_red(&mut enc, 64, 64).assert_stream_tags();
+    }
+
+    /// NV12 export input (odd size, padded export layout) keeps the colours.
+    #[test]
+    fn soft_h264_accepts_nv12_export() {
+        use crate::convert::color_check::{TestBuffer, encode_frame, red_nv12};
+        let Some(_) = soft_h264_encoder_name() else {
+            eprintln!("skipped: no software H.264 encoder in FFmpeg");
+            return;
+        };
+        let cfg = EncoderConfig {
+            backend: EncoderBackend::Soft,
+            codec: RudpCodec::H264,
+            width: 66,
+            height: 50,
+            fps_hint: 30,
+            bitrate_kbps: 4_000,
+            gop_secs: 1,
+        };
+        let mut enc = FfmpegSoftEncoder::open(&cfg).expect("soft H.264 open");
+        let frame = red_nv12(66, 50, TestBuffer::Memfd);
+        encode_frame(&mut enc, 66, 50, &frame).assert_stream_tags();
     }
 
     #[test]

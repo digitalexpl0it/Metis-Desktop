@@ -60,6 +60,7 @@ optdepends=(
   'gamemode: gaming performance daemon'
   'intel-media-driver: Metis Remote VAAPI encode on Intel GPUs'
   'libva-mesa-driver: Metis Remote VAAPI encode on AMD GPUs'
+  'hwdata: GPU names in the Metis Remote encode GPU picker'
   'flatpak: Flatpak app support'
   'fwupd: firmware updates in the Metis updater'
   'ibus: alternate input method framework'
