@@ -129,6 +129,11 @@ cd metis-os-workspace/packaging/arch && makepkg -si
 cd metis-os-workspace/packaging/arch/metis-desktop-git && makepkg -si
 ```
 
+pacman asks which provider to use for `tessdata` (pick `tesseract-data-eng`)
+and `jack` (pick `pipewire-jack`). Pre-install them with
+`pacman -S --needed --asdeps tesseract-data-eng pipewire-jack` to skip the
+prompts ([`ARCH.md`](ARCH.md#pacman-provider-prompts)).
+
 `METIS_LOCAL_SRC` copies only tracked + untracked-not-ignored files
 (`git ls-files`), so multi-GB `target/` / cache dirs are never staged.
 GPU encode for Metis Remote: install `intel-media-driver` (Intel),
@@ -211,7 +216,7 @@ Before a release build, sync (also done automatically by `package-deb.sh`):
 # Alias: ./scripts/sync-versions.sh (same script)
 ```
 
-Current workspace crate version is `0.1.35` (product / GitHub `0.1.0.35`).
+Current workspace crate version is `0.1.36` (product / GitHub `0.1.0.36`).
 
 Shared FHS staging: [`scripts/stage-fhs.sh`](../metis-os-workspace/scripts/stage-fhs.sh)
 (used by the deb, both Arch PKGBUILDs, and the Nix `postInstall`). `PAM_FLAVOR`

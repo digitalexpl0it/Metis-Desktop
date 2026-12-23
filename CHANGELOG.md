@@ -7,6 +7,22 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+## [0.1.0.36] - 2026-12-23
+
+### Fixed
+
+- **Arch: `./install.sh --yes` picked the wrong optional providers.** With
+  `--noconfirm`, pacman chose Afrikaans OCR data and `jack2` (which conflicts
+  with PipeWire). The installer now selects `tesseract-data-eng` and
+  `pipewire-jack` unless something already provides them. `docs/ARCH.md` lists
+  which provider to pick when installing the release package by hand.
+- **Edge bar ignored the first position change after first login.** Moving
+  the bar in Settings while the welcome wizard was still open (or fading out)
+  was dropped; it now applies as soon as the wizard closes.
+- **Fcitx5 asked for a GNOME Shell extension.** The input-method daemon now
+  starts with `XDG_CURRENT_DESKTOP=Metis`, so its "Wayland Diagnose" popup no
+  longer recommends the GNOME Kimpanel extension.
+
 ## [0.1.0.35] - 2026-12-23
 
 ### Added
