@@ -6,6 +6,7 @@ pub mod icons;
 pub mod notification_center;
 pub mod onboarding;
 pub mod osd;
+pub mod rotated;
 pub mod screenshot;
 pub mod secrets_unlock;
 pub mod session_confirm;

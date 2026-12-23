@@ -516,6 +516,22 @@ impl MetisState {
         x11_large_undecorated_float(geo, rect.width, rect.height)
     }
 
+    /// Windows allowed to keep a near-full-output float flush at the output
+    /// origin (under the edge bar): X11 clients and game-rule matches. Ordinary
+    /// Wayland apps restored at near-output size must still clear the bar.
+    pub(crate) fn keeps_borderless_output_float(&self, id: u32) -> bool {
+        let Some(record) = self.windows.get(id) else {
+            return false;
+        };
+        if record.x11().is_some() {
+            return true;
+        }
+        let rule = self
+            .game_rules
+            .evaluate(record.app_id.as_deref(), Some(record.title.as_str()));
+        rule.float || rule.fullscreen
+    }
+
     /// True when `rect` already covers (nearly) an entire output — skip bar inset.
     pub(crate) fn rect_is_output_covering(&self, rect: PixelRect) -> bool {
         for output in self.space.outputs() {

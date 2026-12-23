@@ -14,12 +14,17 @@ pub struct BatteryWidget {
     root: gtk::Button,
     icon: gtk::Image,
     label: gtk::Label,
+    /// Widget whose visibility tracks the percentage: the label itself, or its
+    /// rotating wrapper in a vertical bar.
+    label_host: gtk::Widget,
     last_percent: Rc<Cell<Option<u8>>>,
     last_charging: Cell<bool>,
 }
 
 impl BatteryWidget {
-    pub fn new() -> Self {
+    /// `vertical`: left/right edge bar — stack the icon over a rotated
+    /// percentage so "100%" fits the narrow strip.
+    pub fn new(vertical: bool) -> Self {
         let root = gtk::Button::builder().build();
         root.add_css_class("metis-bar-widget");
         root.add_css_class("metis-bar-battery");
@@ -28,12 +33,29 @@ impl BatteryWidget {
         // (desktop power affordance without a BAT* device).
         root.set_visible(false);
 
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let row = gtk::Box::new(
+            if vertical {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            },
+            if vertical { 2 } else { 4 },
+        );
         let icon = icons::image(names::battery(100, false));
         let label = gtk::Label::new(None);
         label.add_css_class("metis-bar-battery-label");
+        let label_host: gtk::Widget = if vertical {
+            root.add_css_class("metis-bar-battery-vertical");
+            icon.set_halign(gtk::Align::Center);
+            let rotated = crate::ui::rotated::RotatedBin::new(&label);
+            rotated.set_halign(gtk::Align::Center);
+            rotated.upcast()
+        } else {
+            label.clone().upcast()
+        };
+        label_host.set_visible(false);
         row.append(&icon);
-        row.append(&label);
+        row.append(&label_host);
         root.set_child(Some(&row));
 
         let panel = super::super::dropdown::build_panel();
@@ -89,6 +111,7 @@ impl BatteryWidget {
             root: root.clone(),
             icon,
             label,
+            label_host,
             last_percent: last_percent.clone(),
             last_charging: Cell::new(false),
         };
@@ -125,13 +148,13 @@ impl BatteryWidget {
         self.last_charging.set(charging);
         if let Some(pct) = percent {
             self.label.set_text(&format!("{pct}%"));
-            self.label.set_visible(true);
+            self.label_host.set_visible(true);
             self.root.set_tooltip_text(Some(
                 &metis_i18n::tr("Battery %1%").replace("%1", &pct.to_string()),
             ));
             icons::set_icon(&self.icon, names::battery(pct, charging));
         } else {
-            self.label.set_visible(false);
+            self.label_host.set_visible(false);
             self.root.set_tooltip_text(Some(&metis_i18n::tr("Power")));
             icons::set_icon(&self.icon, "power-profile-balanced-symbolic");
         }

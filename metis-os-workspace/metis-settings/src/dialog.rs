@@ -30,7 +30,31 @@ struct SheetHost {
 
 thread_local! {
     /// Stack of sheet hosts — topmost is used by [`show_sheet`] / [`dismiss`].
+    ///
+    /// Never hold a borrow across a GTK call or callback: setters such as
+    /// `set_reveal_child` / `set_visible` emit signals synchronously, and
+    /// handlers re-enter this module (`is_open`, `dismiss`). Copy the widget
+    /// handles out with [`top_widgets`] first.
     static HOSTS: RefCell<Vec<SheetHost>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Widget handles of the topmost host (GObject refs, cheap to clone).
+struct HostWidgets {
+    dimmer: gtk::Box,
+    revealer: gtk::Revealer,
+    title: gtk::Label,
+    body: gtk::Box,
+}
+
+fn top_widgets() -> Option<HostWidgets> {
+    HOSTS.with(|hosts| {
+        hosts.borrow().last().map(|h| HostWidgets {
+            dimmer: h.dimmer.clone(),
+            revealer: h.revealer.clone(),
+            title: h.title.clone(),
+            body: h.body.clone(),
+        })
+    })
 }
 
 /// Install a top-sheet host on `overlay` (chrome is the overlay's child).
@@ -129,70 +153,67 @@ pub fn install(overlay: &gtk::Overlay) {
 /// closes so sheets return to the main Settings overlay).
 pub fn uninstall() {
     dismiss_silent();
-    HOSTS.with(|hosts| {
-        hosts.borrow_mut().pop();
-    });
+    // Drop the popped host after the borrow ends: releasing the last widget
+    // refs can run GTK dispose handlers.
+    let popped = HOSTS.with(|hosts| hosts.borrow_mut().pop());
+    drop(popped);
 }
 
 fn show_sheet(title: &str, content: &impl IsA<gtk::Widget>, on_cancel: Rc<dyn Fn()>) {
+    let Some(w) = top_widgets() else {
+        return;
+    };
     HOSTS.with(|hosts| {
-        let mut hosts = hosts.borrow_mut();
-        let Some(host) = hosts.last_mut() else {
-            return;
-        };
-        while let Some(child) = host.body.first_child() {
-            host.body.remove(&child);
+        if let Some(host) = hosts.borrow_mut().last_mut() {
+            host.on_cancel = Some(on_cancel);
         }
-        host.title.set_label(title);
-        host.body.append(content);
-        host.on_cancel.replace(on_cancel);
-
-        host.dimmer.set_visible(true);
-        host.dimmer.set_can_target(true);
-        host.revealer.set_transition_duration(motion::ms(200));
-        host.revealer.set_visible(true);
-        host.revealer.set_can_target(true);
-        host.revealer.set_reveal_child(true);
     });
+
+    while let Some(child) = w.body.first_child() {
+        w.body.remove(&child);
+    }
+    w.title.set_label(title);
+    w.body.append(content);
+
+    w.dimmer.set_visible(true);
+    w.dimmer.set_can_target(true);
+    w.revealer.set_transition_duration(motion::ms(200));
+    w.revealer.set_visible(true);
+    w.revealer.set_can_target(true);
+    w.revealer.set_reveal_child(true);
 }
 
 /// True while a top-sheet is revealed (or animating closed still visible).
 pub fn is_open() -> bool {
-    HOSTS.with(|hosts| {
-        hosts
-            .borrow()
-            .last()
-            .map(|h| h.revealer.is_visible() || h.revealer.reveals_child())
-            .unwrap_or(false)
-    })
+    top_widgets()
+        .map(|w| w.revealer.is_visible() || w.revealer.reveals_child())
+        .unwrap_or(false)
 }
 
 /// Close the sheet. If `run_cancel` is true, invoke the cancel callback.
 pub fn dismiss(run_cancel: bool) {
-    HOSTS.with(|hosts| {
-        let mut hosts = hosts.borrow_mut();
-        let Some(host) = hosts.last_mut() else {
-            return;
-        };
-        let cancel = if run_cancel {
-            host.on_cancel.take()
-        } else {
-            host.on_cancel = None;
-            None
-        };
-        host.revealer.set_reveal_child(false);
-        host.revealer.set_can_target(false);
-        host.dimmer.set_can_target(false);
-        host.dimmer.set_visible(false);
-        let rev = host.revealer.clone();
-        let delay = u64::from(host.revealer.transition_duration()).saturating_add(40);
-        glib::timeout_add_local_once(Duration::from_millis(delay), move || {
-            rev.set_visible(false);
-        });
-        if let Some(cb) = cancel {
-            cb();
-        }
+    let Some(w) = top_widgets() else {
+        return;
+    };
+    let cancel = HOSTS.with(|hosts| {
+        hosts
+            .borrow_mut()
+            .last_mut()
+            .and_then(|host| host.on_cancel.take())
     });
+
+    w.revealer.set_reveal_child(false);
+    w.revealer.set_can_target(false);
+    w.dimmer.set_can_target(false);
+    w.dimmer.set_visible(false);
+    let delay = u64::from(w.revealer.transition_duration()).saturating_add(40);
+    let rev = w.revealer;
+    glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+        rev.set_visible(false);
+    });
+    if run_cancel && let Some(cb) = cancel {
+        cb();
+    }
 }
 
 pub fn dismiss_silent() {

@@ -111,11 +111,12 @@ impl ClockWidget {
             .build();
 
         if compact {
-            let icon = icons::image("preferences-system-time-symbolic");
-            icon.add_css_class("metis-bar-clock-icon");
-            content.append(&icon);
+            // Vertical bar: rotated time keeps the strip narrow; the date moves
+            // to the tooltip.
+            let rotated_time = crate::ui::rotated::RotatedBin::new(&time_label);
+            rotated_time.set_halign(gtk::Align::Center);
+            content.append(&rotated_time);
             content.append(&bell_wrap);
-            root.set_tooltip_text(Some(&metis_i18n::tr("Clock & notifications")));
         } else {
             content.append(&time_label);
             content.append(&date_label);
@@ -165,10 +166,9 @@ impl ClockWidget {
             let cfg = config.clone();
             let seed_tz = seed_tz.clone();
             move || {
+                update_bar_labels(&time_label, &date_label, &cfg);
                 if compact {
                     update_bar_tooltip(&root_for_tip, &cfg);
-                } else {
-                    update_bar_labels(&time_label, &date_label, &cfg);
                 }
                 let minute = Local::now().timestamp() / 60;
                 if minute != last_minute.get() {
@@ -180,10 +180,9 @@ impl ClockWidget {
             }
         });
 
+        update_bar_labels(&time_label, &date_label, config);
         if compact {
             update_bar_tooltip(&root, config);
-        } else {
-            update_bar_labels(&time_label, &date_label, config);
         }
 
         Self {

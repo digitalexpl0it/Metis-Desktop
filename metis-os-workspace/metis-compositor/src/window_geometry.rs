@@ -1300,7 +1300,8 @@ impl MetisState {
                 let r = self.recover_offscreen_rect(r);
                 if auto_hide {
                     r
-                } else if self.rect_is_output_covering(r) {
+                } else if self.rect_is_output_covering(r) && self.keeps_borderless_output_float(id)
+                {
                     if let Some(snap) = self.borderless_output_rect_for(id, r.width, r.height, true)
                     {
                         snap
@@ -1927,19 +1928,36 @@ impl MetisState {
         }
     }
 
-    /// Keep a floating window's body clear of the top edge bar (exclusive zone).
-    /// Bottom/left/right bars overlay the desktop — floating windows may pass under them.
+    /// Keep a floating window's body clear of the edge bar. Top bars reserve the
+    /// titlebar strip; left/right bars push the body sideways (auto-hide off).
+    /// Bottom bars overlay so tall windows are not shoved upward.
     pub fn clamp_body_below_bar(&self, mut rect: PixelRect) -> PixelRect {
-        let pos = metis_config::load_bar_config().position;
-        if !matches!(pos, metis_config::BarPosition::Top) {
-            return rect;
-        }
+        let cfg = metis_config::load_bar_config();
         let gaps = self.zone_edge_gaps();
-        let header = metis_grid::APP_TILE_HEADER_PX;
-        let zone = self.placement_zone();
-        let min_y = zone.y + gaps.top + header;
-        if rect.y < min_y {
-            rect.y = min_y;
+        match cfg.position {
+            metis_config::BarPosition::Top => {
+                let header = metis_grid::APP_TILE_HEADER_PX;
+                let zone = self.placement_zone();
+                let min_y = zone.y + gaps.top + header;
+                if rect.y < min_y {
+                    rect.y = min_y;
+                }
+            }
+            metis_config::BarPosition::Left | metis_config::BarPosition::Right => {
+                if cfg.auto_hide {
+                    return rect;
+                }
+                let center = Point::from((rect.x + rect.width / 2, rect.y + rect.height / 2));
+                let Some(output) = self.output_at(center) else {
+                    return rect;
+                };
+                if !self.output_has_bar(&output) {
+                    return rect;
+                }
+                let zone = self.placement_zone_for(&output);
+                rect.x = clamp_x_beside_side_bar(rect, zone, gaps, cfg.position);
+            }
+            metis_config::BarPosition::Bottom => {}
         }
         rect
     }
@@ -2112,6 +2130,30 @@ fn anchor_axis(
     }
 }
 
+/// New `x` so a floating body stays beside a left/right edge bar. `zone` is the
+/// output placement zone (already inset by the bar). Never resizes; a body wider
+/// than the zone pins to the side away from the bar.
+fn clamp_x_beside_side_bar(
+    rect: PixelRect,
+    zone: PixelRect,
+    gaps: ZoneGaps,
+    position: metis_config::BarPosition,
+) -> i32 {
+    let min_x = zone.x + gaps.left;
+    let max_right = zone.x + zone.width - gaps.right;
+    match position {
+        metis_config::BarPosition::Left => rect.x.max(min_x),
+        metis_config::BarPosition::Right => {
+            if rect.x + rect.width > max_right {
+                (max_right - rect.width).max(min_x)
+            } else {
+                rect.x
+            }
+        }
+        metis_config::BarPosition::Top | metis_config::BarPosition::Bottom => rect.x,
+    }
+}
+
 /// Apply maximize-consistent edge gaps to a raw snap region. Boundary sides use
 /// `gaps`; interior split lines get half the configured window gap.
 fn snap_client_rect(raw: PixelRect, zone: PixelRect, gaps: ZoneGaps) -> PixelRect {
@@ -2131,5 +2173,93 @@ fn snap_client_rect(raw: PixelRect, zone: PixelRect, gaps: ZoneGaps) -> PixelRec
         y: raw.y + t,
         width: (raw.width - l - r).max(1),
         height: (raw.height - t - b).max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metis_config::BarPosition;
+
+    const GAPS: ZoneGaps = ZoneGaps {
+        top: 8,
+        bottom: 8,
+        left: 8,
+        right: 8,
+    };
+
+    fn rect(x: i32, width: i32) -> PixelRect {
+        PixelRect {
+            x,
+            y: 100,
+            width,
+            height: 400,
+        }
+    }
+
+    #[test]
+    fn left_bar_pushes_body_right_of_strip() {
+        let zone = PixelRect {
+            x: 37,
+            y: 0,
+            width: 1883,
+            height: 1080,
+        };
+        assert_eq!(
+            clamp_x_beside_side_bar(rect(8, 1200), zone, GAPS, BarPosition::Left),
+            45
+        );
+        assert_eq!(
+            clamp_x_beside_side_bar(rect(300, 1200), zone, GAPS, BarPosition::Left),
+            300
+        );
+    }
+
+    #[test]
+    fn right_bar_pulls_body_left_of_strip() {
+        let zone = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1883,
+            height: 1080,
+        };
+        assert_eq!(
+            clamp_x_beside_side_bar(rect(800, 1200), zone, GAPS, BarPosition::Right),
+            1883 - 8 - 1200
+        );
+        assert_eq!(
+            clamp_x_beside_side_bar(rect(100, 1200), zone, GAPS, BarPosition::Right),
+            100
+        );
+    }
+
+    #[test]
+    fn oversized_body_pins_away_from_right_bar() {
+        let zone = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1080,
+        };
+        assert_eq!(
+            clamp_x_beside_side_bar(rect(50, 1500), zone, GAPS, BarPosition::Right),
+            8
+        );
+    }
+
+    #[test]
+    fn horizontal_bars_leave_x_alone() {
+        let zone = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        for pos in [BarPosition::Top, BarPosition::Bottom] {
+            assert_eq!(
+                clamp_x_beside_side_bar(rect(-20, 900), zone, GAPS, pos),
+                -20
+            );
+        }
     }
 }

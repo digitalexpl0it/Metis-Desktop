@@ -7,8 +7,9 @@ use smithay::utils::{Logical, Point};
 use crate::state::MetisState;
 
 /// Pixel slack when comparing a window rect to [`MetisState::desktop_bounds`].
-/// A capture overlay must span the whole desktop (including the edge-bar strip);
-/// normal/maximized apps sit below the bar and never match.
+/// A capture overlay must span the whole desktop (including the edge-bar strip).
+/// Top bars reserve space so ordinary windows sit below that strip; bottom /
+/// left / right bars overlay, so a large floating app can span the output too.
 const DESKTOP_SPAN_MARGIN: i32 = 12;
 
 /// How long after a portal screenshot request we keep elevating the app's picker.
@@ -157,8 +158,17 @@ impl MetisState {
             && rect.height >= bounds.size.h.saturating_sub(64)
     }
 
-    fn window_spans_desktop(&self, id: u32) -> bool {
+    fn desktop_bounds_rect(&self) -> PixelRect {
         let bounds = self.desktop_bounds();
+        PixelRect {
+            x: bounds.loc.x,
+            y: bounds.loc.y,
+            width: bounds.size.w,
+            height: bounds.size.h,
+        }
+    }
+
+    fn window_spans_desktop(&self, id: u32) -> bool {
         let Some(rect) = self
             .windows
             .target_rect(id)
@@ -166,10 +176,15 @@ impl MetisState {
         else {
             return false;
         };
-        rect.x <= bounds.loc.x + DESKTOP_SPAN_MARGIN
-            && rect.y <= bounds.loc.y + DESKTOP_SPAN_MARGIN
-            && rect.x + rect.width >= bounds.loc.x + bounds.size.w - DESKTOP_SPAN_MARGIN
-            && rect.y + rect.height >= bounds.loc.y + bounds.size.h - DESKTOP_SPAN_MARGIN
+        rect_spans_desktop(rect, self.desktop_bounds_rect())
+    }
+
+    /// Client-committed geometry, used by the picker heuristic so a tool that
+    /// sized itself to the desktop still matches after Metis assigned a smaller
+    /// provisional `target_rect`.
+    fn window_body_spans_desktop(&self, id: u32) -> bool {
+        self.window_body_rect(id)
+            .is_some_and(|rect| rect_spans_desktop(rect, self.desktop_bounds_rect()))
     }
 
     fn is_capture_overlay_candidate(&self, id: u32) -> bool {
@@ -209,18 +224,27 @@ impl MetisState {
         }
 
         // Geometry fallback for capture tools that do NOT go through the portal
-        // (e.g. Flameshot): only a floating window that spans the ENTIRE desktop
-        // — including over the edge-bar strip at y≈0 — qualifies. A normal or
-        // maximized app always sits below the bar, so it never matches. Using an
-        // exact full-desktop span (not a coverage ratio) prevents large apps like
-        // Electron/Chromium windows from being mistaken for a capture overlay and
-        // yanked under the bar.
-        self.floating.contains(&id) && self.window_spans_desktop(id)
+        // (e.g. Flameshot): a floating window that sized ITSELF to the entire
+        // desktop. Once Metis has placed a window, overlay bars (bottom / left /
+        // right or auto-hide) plus `window_gap_px` 0..=10 let an ordinary
+        // floating app span the output — treating that as a picker steals every
+        // click from the bar.
+        geometry_fallback_qualifies(
+            self.floating.contains(&id),
+            self.windows.placement_chosen(id),
+            self.window_spans_desktop(id),
+            self.window_body_spans_desktop(id),
+        )
     }
 
     /// Detect portal or geometry-based capture overlays, elevate them, and span
     /// the desktop when the portal signalled the requesting app.
     pub(crate) fn maybe_register_capture_overlay(&mut self, id: u32) -> bool {
+        // Runs on every surface commit; re-raising and re-focusing per frame would
+        // pin focus to the overlay.
+        if self.window_is_capture_overlay(id) {
+            return true;
+        }
         if !self.is_capture_overlay_candidate(id) {
             return false;
         }
@@ -393,5 +417,82 @@ impl MetisState {
 
         tracing::info!(id, "client dropped fullscreen without unfullscreen_request");
         self.set_fullscreen(id, false, None);
+    }
+}
+
+/// `rect` covers `bounds` to within [`DESKTOP_SPAN_MARGIN`] on every edge.
+fn rect_spans_desktop(rect: PixelRect, bounds: PixelRect) -> bool {
+    rect.x <= bounds.x + DESKTOP_SPAN_MARGIN
+        && rect.y <= bounds.y + DESKTOP_SPAN_MARGIN
+        && rect.x + rect.width >= bounds.x + bounds.width - DESKTOP_SPAN_MARGIN
+        && rect.y + rect.height >= bounds.y + bounds.height - DESKTOP_SPAN_MARGIN
+}
+
+/// Non-portal capture picker heuristic: floating, spanning the desktop, and not
+/// sized by Metis placement (restored geometry, centering, snap, maximize).
+///
+/// `target_spans` is Metis's assigned rect (or the body if none is assigned).
+/// `body_spans` is the client-committed surface, which can cover the desktop
+/// even while `target_rect` is still a provisional center.
+fn geometry_fallback_qualifies(
+    floating: bool,
+    placement_chosen: bool,
+    target_spans: bool,
+    body_spans: bool,
+) -> bool {
+    floating && !placement_chosen && (target_spans || body_spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DESKTOP: PixelRect = PixelRect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+
+    #[test]
+    fn full_output_picker_spans() {
+        assert!(rect_spans_desktop(DESKTOP, DESKTOP));
+    }
+
+    #[test]
+    fn window_below_top_bar_does_not_span() {
+        let rect = PixelRect {
+            x: 8,
+            y: 45,
+            width: 1904,
+            height: 1027,
+        };
+        assert!(!rect_spans_desktop(rect, DESKTOP));
+    }
+
+    #[test]
+    fn gapped_window_under_overlay_bar_spans_geometrically() {
+        let rect = PixelRect {
+            x: 8,
+            y: 8,
+            width: 1904,
+            height: 1064,
+        };
+        assert!(rect_spans_desktop(rect, DESKTOP));
+    }
+
+    #[test]
+    fn metis_placed_window_is_never_a_picker() {
+        assert!(!geometry_fallback_qualifies(true, true, true, true));
+        assert!(!geometry_fallback_qualifies(true, true, true, false));
+        assert!(!geometry_fallback_qualifies(true, true, false, true));
+    }
+
+    #[test]
+    fn self_sized_floating_spanning_window_is_a_picker() {
+        assert!(geometry_fallback_qualifies(true, false, true, false));
+        assert!(geometry_fallback_qualifies(true, false, false, true));
+        assert!(!geometry_fallback_qualifies(false, false, true, true));
+        assert!(!geometry_fallback_qualifies(true, false, false, false));
     }
 }

@@ -280,7 +280,7 @@ pub fn build(
                 *refs.clock.borrow_mut() = Some(w);
             }
             BarWidgetId::Battery => {
-                let w = BatteryWidget::new();
+                let w = BatteryWidget::new(compact);
                 append_bar_widget(root, w.root(), bar_orientation);
                 status_reorder::register(
                     w.root().upcast_ref(),
