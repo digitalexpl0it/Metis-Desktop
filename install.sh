@@ -123,6 +123,7 @@ product_version() {
 install_arch_package() {
   local version="$1"
   install_pacman_packages base-devel git
+  install_arch_providers
   local build
   build="$(mktemp -d -t metis-makepkg.XXXXXX)"
   cp "$WORKSPACE/packaging/arch/PKGBUILD" "$build/"
@@ -209,6 +210,20 @@ install_pacman_packages() {
   local flags=(--needed)
   [[ "$YES" -eq 1 ]] && flags+=(--noconfirm)
   sudo pacman -S "${flags[@]}" "${pkgs[@]}"
+}
+
+# Pick virtual-dependency providers up front. `--noconfirm` would otherwise take
+# pacman's first choice (tesseract-data-afr, jack2 — the latter fights PipeWire).
+# Existing providers (e.g. a user's jack2) are left alone.
+install_arch_providers() {
+  local picks=()
+  pacman -T tessdata >/dev/null || picks+=(tesseract-data-eng)
+  pacman -T jack >/dev/null || picks+=(pipewire-jack)
+  [[ ${#picks[@]} -eq 0 ]] && return 0
+  confirm_install "${picks[@]}"
+  local flags=(--needed --asdeps)
+  [[ "$YES" -eq 1 ]] && flags+=(--noconfirm)
+  sudo pacman -S "${flags[@]}" "${picks[@]}"
 }
 
 rustc_version() {
@@ -350,6 +365,7 @@ case "$PKG_FAMILY" in
     if [[ "$WITH_REMOTE" -eq 1 ]]; then
       pkgs+=("${METIS_PACMAN_REMOTE[@]}")
     fi
+    install_arch_providers
     install_pacman_packages "${pkgs[@]}"
     ;;
   *)

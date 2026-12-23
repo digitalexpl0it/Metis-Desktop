@@ -678,6 +678,9 @@ pub fn close_popovers() {
 
 pub fn rebuild_from_config() {
     if crate::ui::onboarding::is_active() {
+        // Settings can change bar.json while the wizard is up; replay it when
+        // onboarding hands off instead of dropping the change.
+        crate::ui::onboarding::mark_bar_config_dirty();
         tracing::debug!("bar rebuild deferred — onboarding active");
         return;
     }
@@ -692,6 +695,7 @@ pub fn rebuild_from_config() {
     glib::timeout_add_local_once(std::time::Duration::from_millis(80), || {
         REBUILD_SCHEDULED.with(|f| f.set(false));
         if crate::ui::onboarding::is_active() {
+            crate::ui::onboarding::mark_bar_config_dirty();
             tracing::debug!("bar rebuild deferred — onboarding active");
             return;
         }
@@ -712,6 +716,8 @@ pub fn apply_bar_config_now() {
     let old = config.borrow().clone();
     let new = load_bar_config();
     apply_config_diff(config, cur_count, &old, &new);
+    crate::ui::dashboard::on_bar_config_changed();
+    crate::ui::notification_center::on_bar_config_changed();
 }
 
 fn apply_config_diff(

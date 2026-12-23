@@ -178,7 +178,9 @@ metis_ensure_ime() {
             export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
             pkill -u "$(id -u)" -x fcitx5 >/dev/null 2>&1 || true
             sleep 0.2
-            fcitx5 -d >/dev/null 2>&1 &
+            # Plain "Metis": with GNOME in the list, fcitx5's Wayland self-check
+            # nags users to install the GNOME Shell Kimpanel extension.
+            XDG_CURRENT_DESKTOP=Metis fcitx5 -d >/dev/null 2>&1 &
             echo "metis-session: started fcitx5 (WAYLAND_DISPLAY=${display})" >&2
             exit 0
         fi

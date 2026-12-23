@@ -347,15 +347,15 @@ fn show_at_step(initial_step: usize) {
 }
 
 fn handoff_after_park() {
-    let bar_dirty = BAR_CONFIG_DIRTY.get();
     let needs_weather = WEATHER_RELOAD_PENDING.get();
 
     glib::idle_add_local_once(move || {
         // Overlay window is gone — safe to touch bar layer surfaces again.
         ONBOARDING_ACTIVE.store(false, Ordering::Release);
 
-        if bar_dirty {
-            BAR_CONFIG_DIRTY.set(false);
+        // Read after clearing ACTIVE so a `reload-bar` that landed during the
+        // fade is not lost.
+        if BAR_CONFIG_DIRTY.replace(false) {
             glib::timeout_add_local_once(Duration::from_millis(200), || {
                 crate::ui::bar::close_popovers();
                 crate::ui::bar::apply_bar_config_now();

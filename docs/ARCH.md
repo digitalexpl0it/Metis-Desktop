@@ -22,6 +22,24 @@ git clone https://github.com/digitalexpl0it/Metis.git && cd Metis
 cd Metis/metis-os-workspace/packaging/arch/metis-desktop-git && makepkg -si
 ```
 
+### pacman provider prompts
+
+Some dependencies can be satisfied by several packages, so pacman asks which one
+to install. Pick these:
+
+| Prompt | Pick | Why |
+| --- | --- | --- |
+| `There are 128 providers available for tessdata` | `tesseract-data-eng` | English OCR data for screenshot text and File search. Add other languages later with `tesseract-data-<lang>` |
+| `There are 2 providers available for jack` | `pipewire-jack` | Metis audio runs on PipeWire; `jack2` is a separate JACK server that conflicts with it |
+
+Prompt numbers can change as the Arch repos change, so pick by package name.
+To skip the prompts, install the choices first:
+
+```bash
+sudo pacman -S --needed --asdeps tesseract-data-eng pipewire-jack
+sudo pacman -U ./metis-desktop-VERSION-1-x86_64.pkg.tar.zst
+```
+
 Then enable a display manager if you don't have one yet (for example
 `sudo pacman -S gdm && sudo systemctl enable --now gdm`, or `sddm`), log out,
 and pick **Metis**.
@@ -113,6 +131,18 @@ There are two ways to test it:
 
 Logs: `~/.local/state/metis/logs/session-latest.log` (full DRM session) and
 `journalctl --user -b | grep -i metis`.
+
+Expected in a VM, not bugs:
+
+- **No window animations (maximize wobble, minimize genie).** The default
+  **Auto** graphics profile detects the VM and switches to compatibility mode.
+  To test animations, set **Settings → Displays → Graphics** to **Normal**.
+- **"Unlock Metis keyring" after login.** Metis asks once per login for your
+  account password to unlock saved passwords (CalDAV, Viewer, SSH keys). Choose
+  **Later** to skip; apps that need a secret ask again.
+- **Log in as your normal user, not root.** Running `metis-session` as root
+  from a TTY has no proper user session bus, so the keyring can't start and
+  apps such as the Viewer can fail to open.
 
 ### What a VM can't test
 

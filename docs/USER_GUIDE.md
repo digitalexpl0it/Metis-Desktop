@@ -75,8 +75,9 @@ again**, or with `metis-cmd.sh show-onboarding`. Disable for dev with
 - **Ubuntu 26.04+:** `sudo apt install ./metis-desktop_*.ubuntu26.04.deb`
   (GitHub Releases).
 - **Arch:** `sudo pacman -U ./metis-desktop-*-x86_64.pkg.tar.zst`
-  (GitHub Releases), or `./install.sh --pkg` from a clone. Trying it in a VM
-  first: [`ARCH.md`](ARCH.md).
+  (GitHub Releases), or `./install.sh --pkg` from a clone. If pacman asks
+  for a provider, pick `tesseract-data-eng` (tessdata) and `pipewire-jack`
+  (jack). Trying it in a VM first: [`ARCH.md`](ARCH.md).
 - **NixOS:** import the flake's `nixosModules.default` and set
   `programs.metis.enable = true` ([`nix/README.md`](../nix/README.md)).
 
