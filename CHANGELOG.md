@@ -96,6 +96,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   smithay hashes and missing binaries, and it did not declare the `metis`
   session. It also failed to link under nixpkgs' system-libraries policy
   (AWS-LC, SQLite, and FreeRDP link order in `metis-rdp-host`).
+- **`run-metis.sh --install-session` skipped translations.** It looked for
+  `assets/locale` relative to the wrong directory, so it printed "locale
+  catalogs not found" and left Language & region English-only.
 - Settings → Remote access and the Viewer now find FreeRDP and RustDesk under
   `/run/current-system/sw/bin` on NixOS, and suggest the right install command
   for each distro.

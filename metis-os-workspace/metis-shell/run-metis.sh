@@ -500,20 +500,13 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
     fi
 
     # i18n catalogs (gettext .mo + Fluent .ftl).
-    LOCALE_SRC="$(cd "$(dirname "$0")/.." && pwd)/assets/locale"
-    # Prefer workspace assets next to this script's package root.
-    if [[ ! -d "$LOCALE_SRC" ]]; then
-        LOCALE_SRC="$ASSETS_DIR/../locale"
-    fi
-    if [[ ! -d "$LOCALE_SRC" ]]; then
-        LOCALE_SRC="$(cd "$(dirname "$0")/../../assets/locale" 2>/dev/null && pwd)" || true
-    fi
+    # Absolute paths only: the script has already cd'd into $WORKSPACE, so
+    # anything relative to $0 points at the wrong directory.
+    LOCALE_SRC="$WORKSPACE/assets/locale"
     LOCALE_DST="${METIS_LOCALE_DIR:-/usr/local/share/metis/locale}"
     if [[ -d "$LOCALE_SRC" ]]; then
-        if [[ -x "$(dirname "$0")/../../scripts/i18n-compile.sh" ]]; then
-            "$(dirname "$0")/../../scripts/i18n-compile.sh" || true
-        elif [[ -x "$(cd "$(dirname "$0")/.." && pwd)/scripts/i18n-compile.sh" ]]; then
-            "$(cd "$(dirname "$0")/.." && pwd)/scripts/i18n-compile.sh" || true
+        if [[ -x "$WORKSPACE/scripts/i18n-compile.sh" ]]; then
+            "$WORKSPACE/scripts/i18n-compile.sh" || echo "WARNING: i18n-compile.sh failed; installing existing catalogs." >&2
         fi
         echo "Installing locale catalogs to $LOCALE_DST …"
         $SUDO mkdir -p "$LOCALE_DST"
