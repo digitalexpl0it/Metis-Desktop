@@ -1,0 +1,281 @@
+# Okta setup for Metis sign-in
+
+How to configure an Okta org so Metis can sign users in with the OAuth 2.0
+**Device Authorization Grant** (RFC 8628): the greeter shows a code and QR
+code, the user approves in Okta (with MFA), and `pam_metis` verifies the
+returned ID token.
+
+> **Status:** preview. The Okta side below is tested end to end with `curl`.
+> The Metis pieces (`pam_metis`, the greeter's IdP panel, Settings
+> "Work or school account") are in progress; see
+> [`decisions/enterprise-login.md`](decisions/enterprise-login.md) and
+> `TODO.md` Phase 27.
+
+Placeholders used below:
+
+| Placeholder | Example | Where to find it |
+| --- | --- | --- |
+| `<okta-domain>` | `acme.okta.com` | Admin console URL **without** `-admin` |
+| `<client-id>` | `0oa1abc…` | App → **General** → Client Credentials |
+
+The client ID and domain are not secrets, but keep real tenant values out of
+the repository (put them in `/etc/metis/auth.json` on the machine).
+
+---
+
+## 1. Create the app integration
+
+**Applications → Applications → Create App Integration**
+
+1. Sign-in method: **OIDC – OpenID Connect**.
+2. Application type: **Native Application**. Next.
+3. Fill in:
+
+| Field | Value |
+| --- | --- |
+| App integration name | `Metis Desktop sign-in` |
+| Client definition | **Use Okta-generated client ID** |
+| Proof of possession (DPoP) | Off (may be enabled later as hardening) |
+| Grant type → Core grants | **Authorization Code** (forced on for native apps), **Refresh Token**, **Device Authorization** |
+| Grant type → Advanced | **All off.** Never enable **Resource Owner Password** (sends the password to Okta and skips MFA) or the Okta direct-auth grants (OTP / OOB / MFA OTP / MFA OOB) |
+| Sign-in redirect URIs | Leave the wizard default; the device flow does not use it. Wildcards off |
+| Sign-out redirect URIs | Empty |
+| Assignments | Your users or a group (see §2) |
+
+4. Save, then on the app's **General** tab → **Client Credentials** check:
+   - **Client authentication: None** (public client — a desktop can't keep a
+     secret).
+   - **Require PKCE** ticked. This applies only to the browser auth-code
+     flow; Okta does not apply PKCE to the device grant, so Metis omits it
+     there (see Troubleshooting).
+5. Copy the **Client ID**.
+
+## 2. Assign users
+
+**Applications → Metis Desktop sign-in → Assignments → Assign**
+
+- **Assign to People** for a test user, or **Assign to Groups** (e.g. a
+  `metis-users` group, or **Everyone** in a dev org).
+- Every Okta account that should log in to a Metis machine must be assigned.
+  Unassigned users fail at activation with "Device not activated … internal
+  error" (System Log reason `user_not_assigned`).
+
+## 3. Authorization server access policy
+
+**Security → API → Authorization Servers → `default` → Access Policies**
+
+The `default` custom authorization server issues the tokens (issuer
+`https://<okta-domain>/oauth2/default`).
+
+1. **Add New Access Policy**
+   - Name: `Metis Greeter Auth`
+   - Description: `used by metis greeter`
+   - Assign to: **The following clients → Metis Desktop sign-in** (not *All
+     clients* — least privilege).
+2. **Add rule** in that policy:
+
+| Field | Value |
+| --- | --- |
+| Rule name | `Device flow` |
+| Grant type is | **Authorization Code**, **Device Authorization**. Everything else off |
+| User is | **Any user assigned the app** |
+| Scopes requested | **The following scopes:** `openid`, `profile`, `email`, `offline_access` |
+| Inline hook | None |
+| Access token lifetime | **15 minutes** (only used during login) |
+| Refresh token lifetime | 90 days, expires if unused for 7 days (revisit with offline login) |
+
+3. Check the rule shows **Active**.
+
+## 4. App sign-in policy (require MFA)
+
+**Security → Authentication Policies → App sign-in policies → Create policy**
+
+1. Name `Metis Desktop`, description
+   `Desktop login via greeter (device flow). MFA required on every sign-in.`
+2. **Add rule** `Require MFA`:
+
+| Field | Value |
+| --- | --- |
+| User type / group / user / device / platform / risk | Any (tighten later as needed) |
+| Access is | **Allowed after successful authentication** |
+| User must authenticate with | **Password + Another factor** (or **Any 2 factor types** to allow passwordless) |
+| Possession factor constraints | Off for now; **Phishing resistant** when testing YubiKey / FIDO2 |
+| Authentication methods | Allow any method that can be used to meet the requirement |
+| Re-authentication frequency | **Every time user signs in to resource** |
+
+   Re-authentication on every sign-in matters: without it an existing Okta
+   browser session could approve a desktop login without MFA.
+3. Set the **Catch-all Rule** to **Denied** if Okta allows editing it.
+4. **Applications** tab → **Add app** → **Metis Desktop sign-in**.
+5. Make sure test users have a second factor enrolled (Okta Verify push is
+   easiest: user dashboard → **Settings → Security Methods**).
+
+## 5. Verify with curl
+
+Discovery (public, read-only):
+
+```bash
+curl -s https://<okta-domain>/oauth2/default/.well-known/openid-configuration
+```
+
+Check `issuer`, `device_authorization_endpoint`, `token_endpoint`, `jwks_uri`,
+and that `grant_types_supported` contains
+`urn:ietf:params:oauth:grant-type:device_code`.
+
+Start a device flow:
+
+```bash
+D=<okta-domain>
+C=<client-id>
+curl -s "https://$D/oauth2/default/v1/device/authorize" \
+  -d "client_id=$C" -d "scope=openid profile email offline_access"
+```
+
+The response has `device_code`, `user_code`, `verification_uri`,
+`verification_uri_complete`, `expires_in` (600 s) and `interval` (5 s).
+
+1. Poll before approving — expect `authorization_pending`. Paste the real
+   code from the response (don't type `<…>` placeholders into bash):
+
+   ```bash
+   curl -s "https://$D/oauth2/default/v1/token" -d "client_id=$C" -d "grant_type=urn:ietf:params:oauth:grant-type:device_code" -d "device_code=PASTE_DEVICE_CODE"
+   ```
+
+2. Open `verification_uri_complete` in a **private window**, sign in as the
+   intended user, complete MFA, approve. The page shows **Device activated**
+   and the account it used.
+3. Poll again — expect `token_type`, `expires_in: 900`, `access_token`,
+   `id_token`, `refresh_token`, `scope`.
+
+Responses worth seeing once (they become `pam_metis` test fixtures):
+
+| Response | How to trigger |
+| --- | --- |
+| `authorization_pending` | Poll before approving |
+| `slow_down` | Poll faster than `interval` |
+| `access_denied` | Not seen on Okta: the activation page has no Deny button, and a refused sign-in (user not assigned, policy denial, tab closed) keeps answering `authorization_pending` until `expired_token`. Other IdPs (Entra) do send it |
+| `expired_token` | Wait past `expires_in` |
+| `invalid_grant` | Reuse a device code that already returned tokens |
+
+### What the ID token contains
+
+Decode the middle part of `id_token` (base64url JSON) locally — never in an
+online decoder. Expected claims:
+
+| Claim | Meaning for Metis |
+| --- | --- |
+| `iss` | Must equal `https://<okta-domain>/oauth2/default` |
+| `aud` | Must equal `<client-id>` |
+| `sub` | Stable Okta user ID — the key Metis binds to a local account |
+| `preferred_username`, `email` | Matched against the username typed at the greeter; display only |
+| `name` | Display name |
+| `amr` | Methods used, e.g. `pwd`, `otp`, `okta_verify`, `mfa`; Metis can require `mfa` |
+| `auth_time`, `iat`, `exp` | Freshness checks (reject stale sessions) |
+| Header `kid`, `alg: RS256` | Signature verified against `jwks_uri` |
+
+Only the **ID token** is used for login. The access token's audience is
+`api://default`, not the app, so Metis never trusts it for identity.
+
+### Clean up test tokens
+
+Revoke the refresh token after manual tests (it is valid for 90 days):
+
+```bash
+curl -s -X POST "https://$D/oauth2/default/v1/revoke" -d "client_id=$C" -d "token_type_hint=refresh_token" -d "token=PASTE_REFRESH_TOKEN"
+```
+
+Empty output means success. Don't paste token responses into chats, issues or
+logs; access and ID tokens expire within the hour on their own.
+
+## 6. Verify with metis-oidc-probe
+
+`metis-oidc-probe` runs the same flow as the curl steps, but checks the token
+exactly as `pam_metis` will: signature against the JWKS, `iss`, `aud`, `azp`,
+expiry, `auth_time` after the code was requested, optional MFA, and the
+mapping to a local account. It never prints tokens.
+
+```bash
+cd metis-os-workspace
+cargo run -p metis-oidc --bin metis-oidc-probe -- \
+  --issuer https://<okta-domain>/oauth2/default \
+  --client-id <client-id> \
+  --require-mfa --expect-user <local-user>
+```
+
+It prints the activation URL, the user code and a QR code, then counts down
+while it polls. Approve in a private window. Typical result:
+
+```text
+Verified   signature RS256 (key geMQ…), issuer, audience, expiry
+Subject    00u…
+Account    jane@example.com (Jane Example)
+MFA        yes (amr: swk, mfa, otp, pwd, okta_verify)
+Signed in  12s after the code was requested
+Local user jane (via ClaimRule)
+RESULT     OK
+```
+
+Useful options:
+
+| Option | Use |
+| --- | --- |
+| `--config /etc/metis/auth.json --idp okta` | Read issuer, client, scopes and mapping from the Metis config instead of flags |
+| `--claim-regex '^([a-z0-9._-]+)@example\.com$'` / `--allowed-domain example.com` | Try a mapping rule |
+| `--links users.json` | Try a self-link table (`{"drose":{"idp":"okta","sub":"00u…"}}`) |
+| `--allow-stale-session` | Accept a reused IdP session (diagnostics only) |
+| `--json` | Machine-readable summary on stdout |
+| `--save-fixtures DIR` | Save redacted responses (tokens, codes, tenant host, client ID and personal claims removed). Review before committing |
+
+Exit codes: `0` verified, `2` denied / expired / cancelled, `3` token or
+account check failed (for example the approving Okta account doesn't map to
+`--expect-user`), `1` any other error.
+
+## 7. Configure Metis
+
+Once `pam_metis` lands, the tenant goes in `/etc/metis/auth.json` (root-owned;
+see the ADR for the full schema):
+
+```json
+{
+  "version": 1,
+  "methods": ["local", "okta"],
+  "idps": {
+    "okta": {
+      "label": "Okta",
+      "issuer": "https://<okta-domain>/oauth2/default",
+      "client_id": "<client-id>",
+      "scopes": ["openid", "profile", "email", "offline_access"],
+      "claim_field": "email",
+      "allowed_domains": ["example.com"],
+      "web_allowed_hosts": ["<okta-domain>"]
+    }
+  }
+}
+```
+
+**Mapping Okta users to local accounts:** an admin regex
+(`jane@acme.com` → `jane`) for consistent naming, or a per-user verified
+**link** from Settings when names differ (e.g. local `drose` ↔
+`dr@example.com`). Links bind Okta's `sub`, never a typed email. See the ADR's
+*Self-link* section.
+
+## Troubleshooting
+
+Okta's **Reports → System Log** gives the real reason for every failure;
+filter to the last few minutes and expand the red event
+(`app.oauth2.as.authorize`, `policy.evaluate_sign_on`) → `outcome.reason`.
+
+| Symptom | Cause / fix |
+| --- | --- |
+| Activation page: "Device not activated … internal error", log reason `user_not_assigned` | User not assigned to the app (§2) |
+| Activation signs in the **wrong account** | The browser reused an existing Okta session. Use a private window. Metis's web view always starts with an empty session, and `pam_metis` rejects a token whose `sub` doesn't match the selected account |
+| Token poll: `unauthorized_client` | Access-policy rule lacks **Device Authorization**, or the policy isn't assigned to the app (§3) |
+| Token poll: `invalid_client` | App isn't a public client — set Client authentication to **None** (§1) |
+| Token poll: `invalid_scope` | Rule's scope list is missing one of the requested scopes (§3) |
+| Approved without an MFA prompt | App sign-in policy not assigned, or re-authentication frequency isn't **every time** (§4) |
+| Probe: `the identity provider reused an earlier sign-in` | Same cause: Okta approved from an existing session, so `auth_time` predates the request. Set re-authentication to **every time** (§4) |
+| `invalid_request: PKCE code challenge should be specified in the authorize request` | Okta ignores PKCE on the device grant, rejects a `code_verifier` at the token endpoint and invalidates the device code (the next poll says `expired_token`). Don't send one: use `use_pkce: auto` (default) or `never`, not `always`. Start a new sign-in |
+| Probe: `multi-factor authentication was not performed` | `--require-mfa` and the token's `amr` lacks `mfa` — fix the app sign-in policy (§4) |
+| Probe: `… does not map to a valid local username` | No `claim_regex` and the email isn't a valid Linux username; add a regex or a link |
+| `bash: syntax error near unexpected token 'newline'` | A `<placeholder>` was pasted into the shell; replace it with the real value |
+| `expired_token` | Device codes last 10 minutes; start a new flow |

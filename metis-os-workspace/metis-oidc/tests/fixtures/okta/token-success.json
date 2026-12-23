@@ -1,0 +1,31 @@
+{
+  "body": {
+    "access_token": "<redacted>",
+    "expires_in": 900,
+    "id_token": "<redacted>",
+    "scope": "openid profile email",
+    "token_type": "Bearer"
+  },
+  "id_token_claims": {
+    "amr": [
+      "swk",
+      "mfa",
+      "pwd",
+      "okta_verify"
+    ],
+    "at_hash": "<redacted>",
+    "aud": "example-client-id",
+    "auth_time": 1798069657,
+    "email": "d***@example.com",
+    "exp": 1798073259,
+    "iat": 1798069659,
+    "idp": "<redacted>",
+    "iss": "https://example.okta.com/oauth2/default",
+    "jti": "<redacted>",
+    "name": "D***",
+    "preferred_username": "d***@example.com",
+    "sub": "<redacted>",
+    "ver": 1
+  },
+  "status": 200
+}

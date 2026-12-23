@@ -1,0 +1,17 @@
+# greetd config for the Metis greeter (preview).
+# Install as /etc/greetd/config.toml. Test in a VM snapshot first; see
+# docs/ARCH.md § "Greeter (preview)".
+
+[terminal]
+# VT greetd runs on. Keep another VT free for a rescue TTY login.
+vt = 1
+
+[default_session]
+# cage is a single-window kiosk compositor; -s allows VT switching
+# (Ctrl+Alt+F3 rescue TTY) while the greeter is up.
+command = "cage -s -- metis-greeter"
+user = "greeter"
+
+[general]
+# PAM service used to authenticate the user (/etc/pam.d/greetd).
+service = "greetd"

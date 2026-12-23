@@ -1,7 +1,9 @@
-//! Shared JSON IPC contracts and runtime helpers between compositor and shell.
+//! Shared JSON IPC contracts and runtime helpers between compositor and shell,
+//! plus the greetd greeter protocol (`greetd`).
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod fd_pass;
+pub mod greetd;
 mod rate_limit;
 mod rudp_audio;
 mod rudp_ctrl;

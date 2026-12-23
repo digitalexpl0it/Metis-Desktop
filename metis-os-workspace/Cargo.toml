@@ -20,6 +20,8 @@ members = [
     "metis-remote",
     "metis-rdp-host",
     "metis-polkit-agent",
+    "metis-greeter",
+    "metis-oidc",
     "metis-viewer",
     "metis-gaming",
     "metis-capture",

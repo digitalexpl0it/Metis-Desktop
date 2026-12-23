@@ -3019,6 +3019,13 @@ Opened **2026-12-23**. Full design: ADR
       access-control,jwt-validation,testing}.md`; list behaviours/tests to port.
 - [ ] **Okta dev tenant** — Native app with Device Authorization grant + PKCE;
       capture real responses (pending / slow_down / denied / expired) as fixtures.
+      _Tenant configured and device flow verified end to end with MFA
+      (`amr` includes `mfa`); setup written up in `docs/OKTA_SETUP.md`.
+      `metis-oidc-probe` verified discovery against the tenant; Okta rejects a
+      PKCE verifier on the device grant and burns the code, so `auto` omits PKCE.
+      Approved / pending / expired / PKCE-rejection fixtures saved in
+      `metis-oidc/tests/fixtures/okta/`; Okta has no deny response (refusal
+      surfaces as expiry). Remaining: `slow_down`._
 - [ ] **Entra test tenant** — device flow allowed vs blocked by Conditional
       Access; Himmelblau install on Ubuntu 26.04 / Arch / NixOS.
 
@@ -3035,11 +3042,19 @@ Opened **2026-12-23**. Full design: ADR
 
 - [ ] **greetd IPC** in `metis-protocol::greetd` (own MIT implementation;
       not the GPL `greetd_ipc` crate) + unit tests with a fake greetd socket.
+      _Skeleton landed (frames, requests/responses, blocking client, fake-greetd
+      test); tick after the Arch VM login test._
 - [ ] **Crate `metis-greeter`** — user tiles + Other user, password, session
       start (`metis-session`), power menu (logind), keyboard layout, locale,
       reduced motion, screen reader, theme tokens (light/dark), white-on-accent.
+      _Skeleton landed: wallpaper + clock, user dropdown + Other user, password
+      + multi-prompt PAM conversation, power buttons, theme tokens, i18n,
+      `--demo` (no greetd), `/etc/metis/greeter.json`. Still to do: keyboard
+      layout, locale picker, reduced motion, screen reader pass, packaging._
 - [ ] **Greeter host** — `cage` behind a flag first; then
       `metis-compositor --greeter` (wallpaper, one surface, no bar/IPC/RUDP).
+      _`cage` config example: `assets/greetd/config.toml.example`; VM steps in
+      `docs/ARCH.md` § Greeter (preview)._
 - [ ] **Network UI** — Wi-Fi picker + Offline state.
 - [ ] **Packaging** — separate `metis-greeter` package (deb/Arch/Nix):
       `/etc/greetd/config.toml` example, `/etc/pam.d/metis-greeter`
@@ -3048,12 +3063,18 @@ Opened **2026-12-23**. Full design: ADR
 
 ### G3. `pam_metis` core (Rust port)
 
+- [x] **Crate `metis-oidc`** — shared blocking OIDC core (discovery with
+      issuer/host checks, RFC 8628 device flow (PKCE only with `always`),
+      `slow_down`/expiry/cancel, JWKS ID-token verification with alg allowlist,
+      `azp`, `auth_time` freshness, `require_mfa`; link-first identity mapping;
+      `auth.json` `idps` subset; fixture redaction) + `metis-oidc-probe` CLI.
+      Network-free tests with a scripted transport and per-run RSA keys.
 - [ ] **Crate `pam-metis`** (`cdylib` → `pam_metis.so`): `unsafe` confined to
       `ffi`, `catch_unwind` on every export, no async runtime, blocking
       `ureq` + rustls (aws-lc-rs), `zeroize` for secrets.
 - [ ] **Device flow** — RFC 8628 request/poll (`authorization_pending`,
       `slow_down`, `expired_token`, `access_denied`), monotonic backoff,
-      `max_poll_seconds`, PKCE S256 (`auto` via discovery).
+      `max_poll_seconds`, PKCE S256 opt-in (`always`; `auto` omits it).
 - [ ] **Validation** — UserInfo + local JWKS signature check (`iss`/`aud`/`azp`/
       time claims), `sub` binding, `amr` MFA policy, group/role authorization,
       pre-flight access control, fail-closed on every path.
@@ -3076,6 +3097,8 @@ Opened **2026-12-23**. Full design: ADR
 - [ ] **Slide-out IdP panel** — `Revealer` + web view at
       `verification_uri_complete`, QR, user code, countdown, cancel, errors
       (denied / expired / wrong account / offline) + **Use local sign-in**.
+      Okta never sends `access_denied` (refusal looks like expiry), so the
+      expired message must also suggest checking app access.
 - [ ] **Okta + generic OIDC end to end** on the Arch VM and Ubuntu 26.04.
 - [ ] **YubiKey** — `pam_u2f` path, "Touch your security key" + PIN states;
       enrolment in Settings → Users.
@@ -3086,6 +3109,10 @@ Opened **2026-12-23**. Full design: ADR
 - [ ] **Provisioning** — create user on first IdP login (locked password,
       skel home, default groups), `admin_groups` → `sudo`/`wheel` (and removal),
       `/var/lib/metis/auth/users.json` with `sub` binding.
+- [ ] **Self-link** — Settings → Users "Link work or school account": device
+      flow as the logged-in user; polkit helper (`org.metis.auth.link-self`)
+      verifies with `metis-oidc` and writes the `sub` binding to `users.json`;
+      Unlink; `allow_self_link` policy. Never a typed email (ADR § Self-link).
 - [ ] **Offline PIN** — Argon2id verifier, `offline.max_days`, lockout/backoff.
 - [ ] **Keyring auto-unlock** — `pam_metis` session phase hands password/PIN to
       `metis-secretsd` over a peer-cred-checked one-shot socket; no more

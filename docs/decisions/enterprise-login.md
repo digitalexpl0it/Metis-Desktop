@@ -8,7 +8,8 @@
 [`metis-rudp-host/src/pam_auth.rs`](../../metis-os-workspace/metis-rudp-host/src/pam_auth.rs),
 [`metis-compositor/src/lock.rs`](../../metis-os-workspace/metis-compositor/src/lock.rs),
 [`assets/pam-metis`](../../metis-os-workspace/assets/pam-metis),
-[`docs/RUDP_CLIENT.md`](../RUDP_CLIENT.md)
+[`docs/RUDP_CLIENT.md`](../RUDP_CLIENT.md),
+[`docs/OKTA_SETUP.md`](../OKTA_SETUP.md) (Okta app + policies, verified device flow)
 
 ## Question
 
@@ -245,7 +246,11 @@ pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi) -> Result<Au
 - RFC 8628 device authorization request, `slow_down` / `authorization_pending`
   / `expired_token` / `access_denied` handling, monotonic-clock polling with
   backoff, `max_poll_seconds`.
-- PKCE S256 (`use_pkce = true|false|auto` via discovery).
+- PKCE S256 (`use_pkce = auto|always|never`). `auto` (default) sends no PKCE
+  on the device grant: RFC 8628 does not define it, discovery's
+  `code_challenge_methods_supported` describes the auth-code flow, and Okta
+  burns the device code if a verifier is sent. `always` is for IdPs known to
+  bind PKCE to the device grant.
 - Claim mapping: `claim_field`, `claim_regex` (required), capture group,
   case sensitivity.
 - Pre-flight access control (reject unauthorized local accounts before
@@ -262,7 +267,7 @@ pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi) -> Result<Au
 
 | Addition | Why |
 |---|---|
-| Local **JWKS signature verification** of the ID token (`iss`, `aud`, `azp`, `exp`/`nbf`/`iat`) in addition to UserInfo; the device flow has no `nonce`, so the token is bound to this attempt by the `device_code` + PKCE verifier held only in the module | Upstream delegates signatures to the UserInfo endpoint; we verify locally and cross-check `sub` |
+| Local **JWKS signature verification** of the ID token (`iss`, `aud`, `azp`, `exp`/`nbf`/`iat`) in addition to UserInfo; the device flow has no `nonce`, so the token is bound to this attempt by the secret `device_code` held only in the module (plus a PKCE verifier where the IdP binds one), **and** `auth_time` must not predate the device-code request (rejects a reused IdP browser session; `require_fresh_auth`, default on) | Upstream delegates signatures to the UserInfo endpoint; we verify locally and cross-check `sub` |
 | `amr` / `acr` policy (`require_mfa = true`) | Enforce that the IdP actually did MFA |
 | Method dispatch (`select_method`) and PAM return codes for jump-based stacks | One PAM file serves Local / YubiKey / IdP |
 | Email → local user mapping with `pam_set_item(PAM_USER)` | greetd re-reads the user after auth (`pam.get_user()` in greetd `worker.rs`), so the session starts as the mapped account |
@@ -283,6 +288,19 @@ pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi) -> Result<Au
   (greetd, our compositor, sshd); spawning tokio there is unsafe. Use a
   blocking HTTPS client (`ureq` + rustls with the aws-lc-rs provider) with
   explicit connect/read timeouts.
+- **Shared OIDC core: `metis-oidc`** (landed). Discovery, the RFC 8628 device flow
+  (optional PKCE), JWKS ID-token verification (asymmetric algorithms only) and
+  identity mapping live in a blocking library with an `HttpClient` trait, so
+  `pam_metis`, the greeter, Settings and `metis-oidc-probe` share one audited
+  implementation. It uses `ureq` (not `reqwest`, whose blocking client spawns a
+  tokio runtime) with rustls/aws-lc-rs and the system trust store. Verified
+  against Okta: ID tokens carry `auth_time` and `amr` (`pwd`, `otp`,
+  `okta_verify`, `mfa`). Okta accepts a PKCE challenge on the device request
+  but, once the user approves, rejects the verifier on the token request
+  (`invalid_request`) **and invalidates the device code** (next poll:
+  `expired_token`). There is no safe retry, so `use_pkce: auto` never sends
+  PKCE on the device grant. The secret device code, held only in the module,
+  binds the token to this attempt.
 - No global state that survives `pam_end`; per-handle data via
   `pam_set_data` with cleanup.
 - Secrets (`client_secret`, device codes, tokens) in `zeroize::Zeroizing`.
@@ -320,6 +338,26 @@ The exact jump offsets are generated per flavour by `stage-fhs.sh`
   (root 0600): `{ "jane": { "idp": "okta", "sub": "...", "uid": 1001 } }`.
   The `sub` binding prevents a renamed IdP account from taking over an
   existing local user.
+- **Self-link (existing accounts whose names don't follow the rule).** Example:
+  local `drose` ↔ Okta `dr@example.com`, which no regex maps. In Settings →
+  Users, **Link work or school account** runs the device flow as the logged-in
+  user. A polkit-gated helper (`org.metis.auth.link-self`, allowed for the
+  caller's own account; linking another account needs
+  `org.metis.auth.manage-users`) verifies the ID token itself with
+  `metis-oidc` and writes `{ "drose": { "idp": "okta", "sub": "00u…" } }` to
+  `users.json`. Rules:
+  - Links bind the IdP's `sub`, never an email typed by the user (emails are
+    renamed and reused; a free-text field would let one user claim another's
+    identity).
+  - A link beats the claim rule. A local account linked to one `sub` can't be
+    reached by a different IdP account through the regex.
+  - One `sub` maps to one local account per IdP. At the greeter the user can
+    type either the local name or the IdP email; after sign-in, a token whose
+    `sub` doesn't match the selected account is rejected ("signed in as
+    dr@… but this sign-in was for derrick").
+  - Policy flag `allow_self_link` (default `true`; managed fleets set `false`
+    so only admins bind accounts). Settings shows the linked email and last
+    online sign-in, with **Unlink**.
 - **Provisioning (session phase):** if the user does not exist and
   `provisioning.create_users = true`, create it with a locked password,
   `/home/<user>` from `/etc/skel`, groups from `provisioning.default_groups`;
@@ -423,6 +461,8 @@ are allowed for providers without discovery.
   writes `/etc` directly.
 - Shows enrolled IdP users, last online sign-in, admin status; can revoke
   offline access.
+- Settings → Users: per-user **Link work or school account** (see
+  *Self-link* above).
 - Managed deployments can ship `auth.json` via config management and set
   `"managed": true` to make the page read-only.
 
@@ -494,7 +534,12 @@ are allowed for providers without discovery.
 
 - Greeter host: `metis-compositor --greeter` (consistent look, more work) vs
   `cage` (fast to ship). Plan: `cage` in G2 behind a flag, compositor mode
-  before G4.
+  before G4. **Started with `cage`:** the G2 skeleton (`metis-greeter`,
+  `metis-protocol::greetd`) runs as `cage -s -- metis-greeter`
+  (`assets/greetd/config.toml.example`). It has a `--demo` mode with an
+  in-process fake greetd so the UI can be iterated on without touching the
+  host's display manager; real greetd testing stays in a VM
+  (`docs/ARCH.md` § Greeter (preview)).
 - `Depends` vs `Recommends` on greetd for the desktop package, or a separate
   `metis-greeter` package (preferred: separate package so desktop-only installs
   keep GDM/SDDM).

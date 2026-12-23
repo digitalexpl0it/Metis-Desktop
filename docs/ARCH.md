@@ -144,6 +144,69 @@ Expected in a VM, not bugs:
   from a TTY has no proper user session bus, so the keyring can't start and
   apps such as the Viewer can fail to open.
 
+### Greeter (preview)
+
+`metis-greeter` is an early Metis login screen for
+[greetd](https://sr.ht/~kennylevinsen/greetd/), hosted by the `cage` kiosk
+compositor. It does local password login only for now (see
+[`decisions/enterprise-login.md`](decisions/enterprise-login.md) for the
+Okta / Entra / YubiKey roadmap). **Only try it in a VM, and take a snapshot
+first**: a broken greeter means no graphical login.
+
+1. Snapshot the VM (virt-manager → **Snapshots** → **+**).
+2. Install greetd and cage, then build the greeter in the guest (the
+   package doesn't ship it yet):
+
+   ```bash
+   sudo pacman -S --needed greetd cage
+   cd Metis/metis-os-workspace
+   cargo build --release -p metis-greeter
+   sudo install -Dm755 target/release/metis-greeter /usr/local/bin/metis-greeter
+   ```
+
+   Or build on the host and copy it in:
+   `scp target/release/metis-greeter user@<vm-ip>:` then `sudo install` as above.
+3. Preview it from a TTY first (Ctrl+Alt+F3, log in). Demo mode doesn't
+   talk to greetd: any user with the password `demo` "signs in", which just
+   exits the greeter (and cage), so nothing is started:
+
+   ```bash
+   cage -s -- metis-greeter --demo
+   ```
+
+4. Point greetd at it and swap display managers:
+
+   ```bash
+   sudo install -Dm644 assets/greetd/config.toml.example /etc/greetd/config.toml
+   sudo systemctl disable sddm
+   sudo systemctl enable greetd
+   sudo reboot
+   ```
+
+   Optional `/etc/metis/greeter.json`:
+
+   ```json
+   { "default_session": "metis-session", "last_user": "alice", "theme": "dark" }
+   ```
+
+   `wallpaper` (a file path) is also accepted; by default the Metis wallpaper
+   from `/usr/share/metis/wallpapers` is used.
+5. Pick your user, type your password, **Sign in**. The greeter exits and
+   greetd starts `metis-session`. A wrong password shows an error and lets you
+   retry.
+
+**Logs:** `journalctl -b -u greetd` (greetd and the greeter's stderr).
+
+**Rollback:** switch to a TTY (Ctrl+Alt+F3), log in, then
+
+```bash
+sudo systemctl disable greetd
+sudo systemctl enable sddm
+sudo reboot
+```
+
+If no TTY works, revert the VM snapshot.
+
 ### What a VM can't test
 
 | Area | In a virtio-gpu VM | Test on hardware |

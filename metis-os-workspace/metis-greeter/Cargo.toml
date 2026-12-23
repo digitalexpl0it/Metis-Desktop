@@ -1,0 +1,24 @@
+[package]
+name = "metis-greeter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Metis login greeter for greetd (GTK4)"
+
+[[bin]]
+name = "metis-greeter"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = "2"
+glib = "0.22"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
+metis-config = { workspace = true }
+metis-i18n = { workspace = true }
+metis-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zeroize = "1"

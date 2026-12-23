@@ -1,0 +1,15 @@
+{
+  "body": {
+    "keys": [
+      {
+        "alg": "RS256",
+        "e": "AQAB",
+        "kid": "geMQF8r31lr_MdWY5BunsTuEQw8-OSprNa6JkoHLWNA",
+        "kty": "RSA",
+        "n": "re0WMLUnd3jB_jqzI-q9yduBr5ZlQ4OWRVZNNUcEpv8knLvuEXEYGqFR1-mOv_O8fypIkOIDwQu0u7d4ZkezUJgeMxpVGf2I6awsxsqswjU_Jaxe2hJ_ng_rKWqiGvr-Ou4IgT_nJ0wdJgrMR9KlyeCN0OiGMnQvtdYpHvmnj6nvsmdpxy8BY_dQdSfTjU2o8ohV4aFkz_XJNq9iZDdikNdluU9aM9VSzrvBTofFybU3qVfQaa4VhuMENvqCYqT66nPjUcH8WcZOISzltKkLc8Tm7DWPvgT5HCiRxxiRBVmLXhZSIIJ83Viln_0Z6i9r2p3LydkA39fBm8H_JZX0QQ",
+        "use": "sig"
+      }
+    ]
+  },
+  "status": 200
+}

@@ -1,0 +1,11 @@
+{
+  "body": {
+    "device_code": "<redacted>",
+    "expires_in": 600,
+    "interval": 5,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://example.okta.com/activate",
+    "verification_uri_complete": "https://example.okta.com/activate?user_code=ABCDEFGH"
+  },
+  "status": 200
+}

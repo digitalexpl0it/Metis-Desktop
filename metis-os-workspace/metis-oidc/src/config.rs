@@ -1,0 +1,154 @@
+//! The `idps.<name>` part of `/etc/metis/auth.json`.
+//!
+//! Only the fields this crate needs; the rest of the ADR schema (methods,
+//! branding, provisioning, ...) is ignored here so the full file parses.
+//! Moves to `metis-config::auth` once the greeter and Settings read it too.
+
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::OidcError;
+use crate::device::PkceMode;
+use crate::http::require_https;
+use crate::mapping::MappingRules;
+
+pub const DEFAULT_AUTH_CONFIG: &str = "/etc/metis/auth.json";
+pub const DEFAULT_MAX_POLL_SECS: u64 = 300;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct IdpConfig {
+    pub label: Option<String>,
+    pub issuer: String,
+    pub client_id: String,
+    pub scopes: Vec<String>,
+    pub use_pkce: PkceMode,
+    pub claim_field: String,
+    pub claim_regex: Option<String>,
+    pub allowed_domains: Vec<String>,
+    pub require_mfa: bool,
+    /// Reject tokens from an IdP session that predates this sign-in.
+    pub require_fresh_auth: bool,
+    pub max_poll_seconds: u64,
+    /// Extra hosts allowed for discovery endpoints (e.g. Google).
+    pub extra_endpoint_hosts: Vec<String>,
+}
+
+impl Default for IdpConfig {
+    fn default() -> Self {
+        Self {
+            label: None,
+            issuer: String::new(),
+            client_id: String::new(),
+            scopes: ["openid", "profile", "email"].map(String::from).to_vec(),
+            use_pkce: PkceMode::Auto,
+            claim_field: "email".into(),
+            claim_regex: None,
+            allowed_domains: Vec::new(),
+            require_mfa: false,
+            require_fresh_auth: true,
+            max_poll_seconds: DEFAULT_MAX_POLL_SECS,
+            extra_endpoint_hosts: Vec::new(),
+        }
+    }
+}
+
+impl IdpConfig {
+    pub fn validate(&self) -> Result<(), OidcError> {
+        if self.issuer.trim().is_empty() || self.client_id.trim().is_empty() {
+            return Err(OidcError::Config(
+                "issuer and client_id are required".into(),
+            ));
+        }
+        require_https(&self.issuer)?;
+        if !self.scopes.iter().any(|s| s == "openid") {
+            return Err(OidcError::Config("scopes must include openid".into()));
+        }
+        if self.max_poll_seconds == 0 {
+            return Err(OidcError::Config("max_poll_seconds must be > 0".into()));
+        }
+        Ok(())
+    }
+
+    pub fn mapping_rules(&self) -> MappingRules {
+        MappingRules {
+            claim_field: self.claim_field.clone(),
+            claim_regex: self.claim_regex.clone(),
+            allowed_domains: self.allowed_domains.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AuthFile {
+    #[serde(default)]
+    idps: Map<String, Value>,
+}
+
+pub fn parse_idp(json: &str, name: &str) -> Result<IdpConfig, OidcError> {
+    let file: AuthFile =
+        serde_json::from_str(json).map_err(|e| OidcError::Config(e.to_string()))?;
+    let value = file
+        .idps
+        .get(name)
+        .cloned()
+        .ok_or_else(|| OidcError::Config(format!("no idps.{name} entry")))?;
+    let idp: IdpConfig = serde_json::from_value(value)
+        .map_err(|e| OidcError::Config(format!("idps.{name}: {e}")))?;
+    idp.validate()?;
+    Ok(idp)
+}
+
+pub fn load_idp(path: &Path, name: &str) -> Result<IdpConfig, OidcError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| OidcError::Config(format!("{}: {e}", path.display())))?;
+    parse_idp(&text, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADR_EXAMPLE: &str = r#"{
+      "version": 1,
+      "methods": ["local", "yubikey", "okta"],
+      "policy": { "require_mfa": true },
+      "idps": {
+        "okta": {
+          "label": "Okta",
+          "issuer": "https://acme.okta.com/oauth2/default",
+          "client_id": "0oa-example",
+          "client_secret_file": null,
+          "scopes": ["openid", "profile", "email", "groups", "offline_access"],
+          "use_pkce": "auto",
+          "claim_field": "email",
+          "claim_regex": "^([a-z0-9._-]+)@acme\\.com$",
+          "allowed_domains": ["acme.com"],
+          "web_allowed_hosts": ["acme.okta.com"],
+          "max_poll_seconds": 300
+        },
+        "entra": { "mode": "himmelblau" }
+      }
+    }"#;
+
+    #[test]
+    fn parses_adr_example() {
+        let idp = parse_idp(ADR_EXAMPLE, "okta").unwrap();
+        assert_eq!(idp.client_id, "0oa-example");
+        assert_eq!(idp.use_pkce, PkceMode::Auto);
+        assert!(idp.require_fresh_auth);
+        assert_eq!(idp.mapping_rules().allowed_domains, vec!["acme.com"]);
+    }
+
+    #[test]
+    fn rejects_missing_or_insecure() {
+        assert!(parse_idp(ADR_EXAMPLE, "entra").is_err());
+        assert!(parse_idp(ADR_EXAMPLE, "google").is_err());
+        let http = ADR_EXAMPLE.replace("https://acme", "http://acme");
+        assert!(parse_idp(&http, "okta").is_err());
+        let no_openid = ADR_EXAMPLE.replace("\"openid\", ", "");
+        assert!(parse_idp(&no_openid, "okta").is_err());
+    }
+}

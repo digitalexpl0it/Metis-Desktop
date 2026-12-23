@@ -111,6 +111,7 @@ skip = [
     { crate = "target-lexicon@0.12.16", reason = "build-only: cfg-expr 0.17 under system-deps 7; wasmtime on 0.13" },
     { crate = "thiserror@1.0.69", reason = "ical + pixman(smithay)" },
     { crate = "thiserror-impl@1.0.69", reason = "paired with thiserror 1" },
+    { crate = "untrusted@0.7.1", reason = "aws-lc-rs default ring-io/ring-sig-verify, enabled by jsonwebtoken 12 (metis-oidc); rustls-webpki on 0.9" },
 ]
 
 [sources]

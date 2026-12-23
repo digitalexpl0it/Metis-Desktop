@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "invalid_request",
+    "error_description": "PKCE code challenge should be specified in the authorize request for code verification."
+  },
+  "status": 400
+}

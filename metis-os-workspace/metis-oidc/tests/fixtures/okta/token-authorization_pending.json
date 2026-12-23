@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "authorization_pending",
+    "error_description": "The device authorization is pending. Please try again later."
+  },
+  "status": 400
+}

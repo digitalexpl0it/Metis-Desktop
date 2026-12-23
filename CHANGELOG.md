@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+### Added
+
+- **Login screen preview (`metis-greeter`).** A greetd greeter with wallpaper,
+  clock, user picker, multi-prompt PAM conversation and power buttons; try it
+  with `metis-greeter --demo` (no greetd needed). Not installed or enabled by
+  default; see `docs/ARCH.md` § Greeter (preview).
+- **`metis-oidc` + `metis-oidc-probe`.** Shared OIDC core (discovery, RFC 8628
+  device flow, local ID-token verification, MFA and fresh-sign-in checks,
+  account linking) for the upcoming enterprise sign-in, plus a CLI to verify a
+  tenant. `docs/OKTA_SETUP.md` walks through the Okta side.
+- **`metis-protocol::greetd`:** own implementation of the greetd IPC framing.
+
 ## [0.1.0.36] - 2026-12-23
 
 ### Fixed
