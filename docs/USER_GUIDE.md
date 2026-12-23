@@ -1068,7 +1068,9 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   truth — turn off anytime), **auto-hide** (slides to a peek and
   **overlays** maximized windows — peek/reveal does not resize them; move to the
   thin edge strip to open again; with a top bar, use the titlebar band just below
-  the peek for window controls),
+  the peek for window controls; with auto-hide off, windows stay beside a
+  left/right bar instead of sliding under it, and the vertical bar shows the
+  clock time and battery percentage rotated to read top-to-bottom),
   the bar border, *Show bar on* (all displays / primary
   only), *Workspaces* (independent vs linked), and *New workspace layout* (grid
   vs scrolling). **Status icons** — toggle Weather, tray, network, volume, and
@@ -1836,6 +1838,9 @@ changes live.
 | Background picker feels sluggish with many system wallpapers | Use the page controls / filters (2026-09-19); thumbs load async and cache. Prefer **Metis** or **Your pictures** if you do not need distro images |
 | Wallpaper flashes black / takes seconds before the fade when changing Background | Rebuild/reinstall compositor + Settings (2026-09-19): soft hold + crossfade; RGBA cache under `~/.cache/metis/wallpaper-rgba/`. Prefer a release build. First browse of a page warms the cache |
 | Bottom edge bar freezes while Settings (or another maximized window) is open | Rebuild/reinstall compositor (2026-09-19): maximized reclamp no longer storms configures from CSD shadow bbox overflow |
+| Edge bar ignores clicks after moving it to the bottom, left, or right | Rebuild/reinstall the compositor and restart the session. A large floating window was mistaken for a screenshot picker and grabbed pointer/focus. Confirm `~/.local/state/metis/logs/session-latest.log` is not flooding `capture overlay registered` |
+| Windows sit under a left/right edge bar | Rebuild/reinstall the compositor and restart the session. Near-screen-sized Wayland windows were snapped to the whole output as if borderless fullscreen; that now applies only to X11/game-rule windows. With auto-hide on, the bar overlays by design |
+| Settings closes when switching pages (often after changing light/dark) | Rebuild/reinstall Settings. Closing the pop-down sheet re-entered its own state while GTK was still delivering signals |
 | Missing layer-shell | Install `libgtk4-layer-shell-dev` (Ubuntu 26.04) or `gtk4-layer-shell` (Arch); Metis needs ≥ 1.3 |
 | Maximized title controls unusable (top auto-hide bar) | Move the pointer just **below** the thin peek strip to reveal the titlebar; the absolute screen edge opens the edge bar instead |
 | Bar or popovers don't appear | Confirm a Wayland session (`echo $WAYLAND_DISPLAY`) and that `libgtk4-layer-shell` is installed |

@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+## [0.1.0.35] - 2026-12-23
+
 ### Added
 
 - **Flatpak apps can start at login.** "Launch at startup" options in Flatpak
@@ -82,6 +84,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- **Windows slid under a left/right edge bar.** A large restored window (for
+  example an editor) was treated as borderless fullscreen and stretched over
+  the whole screen. Only X11 and game-rule windows get that treatment now, and
+  floating windows with server-side decorations are kept beside a side bar when
+  auto-hide is off.
+- **Vertical edge bar clock and battery.** The clock now shows the time
+  (rotated) instead of just an icon, and the battery percentage is rotated so
+  "100%" no longer overflows the strip.
 - **Arch: lock screen and Metis Remote login failed.** `/etc/pam.d/metis`
   pointed at Debian's `common-auth`, which Arch does not have. Arch now gets its
   own PAM file (`system-auth`), and `run-metis.sh --install-session` picks the
@@ -96,6 +106,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   smithay hashes and missing binaries, and it did not declare the `metis`
   session. It also failed to link under nixpkgs' system-libraries policy
   (AWS-LC, SQLite, and FreeRDP link order in `metis-rdp-host`).
+- **Edge bar ignored clicks after moving it to the bottom/left/right.** A large
+  floating app (e.g. an Electron editor) under the overlay bar was mistaken for
+  a screenshot picker and grabbed every click and focus change. The picker
+  heuristic now skips windows Metis placed itself, still recognises a client
+  that sized itself to the desktop before placement, and no longer re-raises
+  the overlay on every frame.
+- **Settings could crash when switching pages** (seen after changing to light
+  mode). Closing the pop-down sheet re-entered its own state while GTK was
+  still delivering signals.
 - **`run-metis.sh --install-session` skipped translations.** It looked for
   `assets/locale` relative to the wrong directory, so it printed "locale
   catalogs not found" and left Language & region English-only.
