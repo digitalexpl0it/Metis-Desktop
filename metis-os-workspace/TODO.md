@@ -2992,6 +2992,141 @@ spawn pattern from Phase 23 hosts.
 
 ---
 
+## Phase 27 — Metis Greeter + enterprise sign-in
+
+Opened **2026-12-23**. Full design: ADR
+[`docs/decisions/enterprise-login.md`](../docs/decisions/enterprise-login.md).
+
+**Product bar**
+- Metis-branded login screen on **greetd** (unmodified): fast local login,
+  light/dark theme, i18n, accessibility, org branding + legal banner.
+- Method picker at login: **Local · YubiKey · Okta · Entra** (only enabled ones).
+- IdP sign-in: user enters email → panel **slides out** with the IdP's MFA page
+  (WebKitGTK web view at the device-flow approval URL) + QR code for phone
+  approval → login completes when the IdP approves.
+- Same methods at the lock screen and for Metis Remote; keyring unlocks at login.
+- `pam_metis` = **Rust port of [`ncsa/pam_oidc_device`](https://github.com/ncsa/pam_oidc_device)**
+  (MIT; keep their notice) with Metis additions.
+
+### G0. Spikes (decide before building)
+
+- [ ] **greetd + `cage` + throwaway greeter** in the Arch VM; confirm
+      `[general] service` + `pam.get_user()` remap end to end.
+- [ ] **WebKitGTK 6 spike** — `webkit6` crate on the floor distros; ephemeral
+      session, host allow-list in `decide-policy`, pop-up/download denial,
+      bubblewrap sandbox on; measure cold-start cost; check WebAuthn/passkeys.
+- [ ] **Port read-through** of `pam_oidc_device` src + `docs/{threat-model,
+      access-control,jwt-validation,testing}.md`; list behaviours/tests to port.
+- [ ] **Okta dev tenant** — Native app with Device Authorization grant + PKCE;
+      capture real responses (pending / slow_down / denied / expired) as fixtures.
+- [ ] **Entra test tenant** — device flow allowed vs blocked by Conditional
+      Access; Himmelblau install on Ubuntu 26.04 / Arch / NixOS.
+
+### G1. `metis-auth` conversation engine
+
+- [ ] **New crate `metis-auth`** — interactive PAM conversation (`AuthUi`
+      callbacks, typed `Prompt`/`Answer`), `METIS-AUTH/1` JSON schema with 8 KiB
+      cap, sanitised display strings, fuzz target.
+- [ ] **Replace `pam_check` copies** — `metis-rudp-host/src/pam_auth.rs`,
+      `metis-secretsd/src/pam_auth.rs`, compositor lock (`lock.rs`) move to
+      `metis-auth`; password-only behaviour unchanged; tests.
+
+### G2. `metis-greeter` (local login)
+
+- [ ] **greetd IPC** in `metis-protocol::greetd` (own MIT implementation;
+      not the GPL `greetd_ipc` crate) + unit tests with a fake greetd socket.
+- [ ] **Crate `metis-greeter`** — user tiles + Other user, password, session
+      start (`metis-session`), power menu (logind), keyboard layout, locale,
+      reduced motion, screen reader, theme tokens (light/dark), white-on-accent.
+- [ ] **Greeter host** — `cage` behind a flag first; then
+      `metis-compositor --greeter` (wallpaper, one surface, no bar/IPC/RUDP).
+- [ ] **Network UI** — Wi-Fi picker + Offline state.
+- [ ] **Packaging** — separate `metis-greeter` package (deb/Arch/Nix):
+      `/etc/greetd/config.toml` example, `/etc/pam.d/metis-greeter`
+      (`stage-fhs.sh` `PAM_FLAVOR`), `greeter` user + polkit power rule;
+      never auto-disable GDM/SDDM; `check-arch-pkgbuilds.sh`.
+
+### G3. `pam_metis` core (Rust port)
+
+- [ ] **Crate `pam-metis`** (`cdylib` → `pam_metis.so`): `unsafe` confined to
+      `ffi`, `catch_unwind` on every export, no async runtime, blocking
+      `ureq` + rustls (aws-lc-rs), `zeroize` for secrets.
+- [ ] **Device flow** — RFC 8628 request/poll (`authorization_pending`,
+      `slow_down`, `expired_token`, `access_denied`), monotonic backoff,
+      `max_poll_seconds`, PKCE S256 (`auto` via discovery).
+- [ ] **Validation** — UserInfo + local JWKS signature check (`iss`/`aud`/`azp`/
+      time claims), `sub` binding, `amr` MFA policy, group/role authorization,
+      pre-flight access control, fail-closed on every path.
+- [ ] **Claim mapping** — `claim_field` / `claim_regex` (required) / capture
+      group / case sensitivity; `pam_set_item(PAM_USER)` remap.
+- [ ] **Terminal fallback** — plain prompt + optional QR for `sshd`/`login`.
+- [ ] **Audit** — `LOG_AUTHPRIV` events, debug/verbose with PII warning.
+- [ ] **Tests** — port upstream test matrix; mock IdP server; PAM-stack tests
+      with `pamtester` in Ubuntu 26.04 + Arch CI containers; fuzz config + claims.
+- [ ] **Attribution** — `pam-metis/THIRD_PARTY_NOTICES.md` with NCSA MIT notice;
+      installed to the package licence dir.
+
+### G4. IdP sign-in UX
+
+- [ ] **`/etc/metis/auth.json`** — `metis-config::auth` schema (methods,
+      policy, branding, idps, provisioning, offline), converging migrations,
+      atomic writes, discovery cache under `/var/cache/metis/auth/`.
+- [ ] **Method picker + username** — enabled methods only, `allowed_domains`
+      check before any network call, last-used per user.
+- [ ] **Slide-out IdP panel** — `Revealer` + web view at
+      `verification_uri_complete`, QR, user code, countdown, cancel, errors
+      (denied / expired / wrong account / offline) + **Use local sign-in**.
+- [ ] **Okta + generic OIDC end to end** on the Arch VM and Ubuntu 26.04.
+- [ ] **YubiKey** — `pam_u2f` path, "Touch your security key" + PIN states;
+      enrolment in Settings → Users.
+- [ ] **Banner** — org logo + legal banner with required acknowledgement.
+
+### G5. Accounts, offline, keyring
+
+- [ ] **Provisioning** — create user on first IdP login (locked password,
+      skel home, default groups), `admin_groups` → `sudo`/`wheel` (and removal),
+      `/var/lib/metis/auth/users.json` with `sub` binding.
+- [ ] **Offline PIN** — Argon2id verifier, `offline.max_days`, lockout/backoff.
+- [ ] **Keyring auto-unlock** — `pam_metis` session phase hands password/PIN to
+      `metis-secretsd` over a peer-cred-checked one-shot socket; no more
+      "Unlock Metis keyring" prompt after login (local users too). Update
+      `docs/decisions/secret-service-provider.md`.
+- [ ] **Settings → Work or school account** — add/remove IdP, Test sign-in,
+      methods, branding, offline policy, IdP user list; writes via
+      `metis-remote` polkit actions `org.metis.auth.configure` /
+      `org.metis.auth.manage-users`; read-only when `managed: true`.
+
+### G6. Parity + Entra
+
+- [ ] **Lock screen** — same prompts in `lock.rs`; IdP panel in an
+      out-of-process helper (WebKit never loads in the compositor).
+- [ ] **Metis Remote** — auth-challenge control messages carrying
+      `METIS-AUTH/1` prompts; update `docs/RUDP_CLIENT.md` + CHANGELOG
+      (client-contract change); Viewer renders prompts.
+- [ ] **Entra** — `mode: device_flow` via `pam_metis`; `mode: himmelblau`
+      packaging/config + prompt rendering; document Conditional Access.
+
+### G7. Hardening + release
+
+- [ ] Fuzzing (JSON prompts, config, claims), `cargo deny`, SBOM entry.
+- [ ] **External security review** of `pam_metis` + PAM stacks (release gate
+      for IdP login).
+- [ ] Break-glass + recovery docs; admin rollout guide; USER_GUIDE, PACKAGING,
+      ARCH, README, `.cursorrules` (crates + `/etc/metis/auth.json`).
+
+### Out of Phase 27
+
+- Writing/forking a display manager or greetd; forking ReGreet (GPL).
+- ROPC / password-grant flows (never).
+- NSS module for IdP users, TPM2-sealed vault, Intune/MDM beyond Himmelblau,
+  LDAP/AD join (SSSD) — revisit after G7.
+
+**Dependencies:** greetd (distro), WebKitGTK 6 (`webkit6`), `pam_u2f`,
+optional Himmelblau; `metis-secretsd` vault (Phase 22); RUDP auth guard
+(Phase 23); Okta/Entra test tenants (human-provided).
+
+---
+
 ## Config
 
 Config lives under `~/.config/metis/`. Written on first run: `bar.json`,
