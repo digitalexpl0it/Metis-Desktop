@@ -1,7 +1,9 @@
 //! Shared JSON IPC contracts and runtime helpers between compositor and shell,
-//! plus the greetd greeter protocol (`greetd`).
+//! plus the greetd greeter protocol (`greetd`) and `METIS-AUTH/1` rich PAM
+//! prompts (`auth_prompt`).
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+pub mod auth_prompt;
 pub mod fd_pass;
 pub mod greetd;
 mod rate_limit;

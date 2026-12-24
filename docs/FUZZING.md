@@ -19,12 +19,14 @@ cd metis-os-workspace/fuzz
 | `widget_pack` | UTF-8 JSON | `WidgetExtNode` + `validate_widget_layout` |
 | `icon_bytes` | raw bytes | `metis_remote::validate_icon_bytes` (avatar upload) |
 | `shm_ring` | ring heads + data bytes + descriptors | `metis_protocol::shm_ring::RingReader::read_into` (hostile encode worker; Metis Remote) |
+| `auth_prompt` | UTF-8 text after the `METIS-AUTH/1 ` prefix | `metis_protocol::auth_prompt::decode` (+ re-encode round trip) and `AuthAnswer::parse` (hostile PAM module / greeter answers) |
 
 ```bash
 cargo +nightly fuzz run rudp_ctrl
 cargo +nightly fuzz run widget_pack
 cargo +nightly fuzz run icon_bytes
 cargo +nightly fuzz run shm_ring
+cargo +nightly fuzz run auth_prompt
 ```
 
 Corpus directories are created under `fuzz/corpus/<target>/`. The fuzz package is

@@ -36,11 +36,11 @@ use quinn::Endpoint;
 use tokio::sync::RwLock as AsyncRwLock;
 use zeroize::Zeroize;
 
-use crate::pam_auth::{pam_check, pam_service};
 use crate::rudp_auth_guard::{
     AUTH_DEADLINE, AuthAdmitDeny, AuthGuard, AuthSessionSlot, InFlightAuthGuard,
 };
 use crate::rudp_identity;
+use metis_auth::{pam_check, pam_service};
 
 /// Default QUIC listen port for Metis RUDP.
 pub const DEFAULT_RUDP_PORT: u16 = 7843;

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 bitflags = "2.6"
 libc = "0.2"
+metis-auth = { workspace = true }
 metis-config = { workspace = true }
 metis-encode = { workspace = true }
 metis-grid = { workspace = true }

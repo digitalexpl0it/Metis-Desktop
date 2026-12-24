@@ -19,6 +19,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   tenant. `docs/OKTA_SETUP.md` walks through the Okta side.
 - **`metis-protocol::greetd`:** own implementation of the greetd IPC framing.
 
+### Changed
+
+- **One PAM engine (`metis-auth`).** The lock screen, Metis Remote sign-in and
+  the secrets vault now share a single PAM module instead of two copied
+  bindings. No change in behaviour. It also defines the `METIS-AUTH/1` prompts
+  that the upcoming Okta / Entra sign-in will use.
+
 ## [0.1.0.36] - 2026-12-23
 
 ### Fixed

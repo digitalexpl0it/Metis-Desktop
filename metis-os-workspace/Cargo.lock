@@ -3134,6 +3134,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "metis-auth"
+version = "0.1.36"
+dependencies = [
+ "libc",
+ "metis-protocol",
+ "thiserror 2.0.21",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "metis-capture"
 version = "0.1.36"
 dependencies = [
@@ -3161,6 +3172,7 @@ dependencies = [
  "libc",
  "libpulse-binding",
  "libpulse-simple-binding",
+ "metis-auth",
  "metis-config",
  "metis-encode",
  "metis-grid",
@@ -3436,6 +3448,7 @@ version = "0.1.36"
 dependencies = [
  "bytes",
  "libc",
+ "metis-auth",
  "metis-config",
  "metis-protocol",
  "quinn",
@@ -3495,7 +3508,7 @@ dependencies = [
  "chacha20poly1305",
  "directories",
  "getrandom 0.4.4",
- "libc",
+ "metis-auth",
  "metis-secrets",
  "serde",
  "serde_bytes",

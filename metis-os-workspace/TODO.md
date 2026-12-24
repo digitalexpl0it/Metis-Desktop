@@ -3031,12 +3031,18 @@ Opened **2026-12-23**. Full design: ADR
 
 ### G1. `metis-auth` conversation engine
 
-- [ ] **New crate `metis-auth`** — interactive PAM conversation (`AuthUi`
+- [x] **New crate `metis-auth`** — interactive PAM conversation (`AuthUi`
       callbacks, typed `Prompt`/`Answer`), `METIS-AUTH/1` JSON schema with 8 KiB
       cap, sanitised display strings, fuzz target.
-- [ ] **Replace `pam_check` copies** — `metis-rudp-host/src/pam_auth.rs`,
+      _Schema in `metis-protocol::auth_prompt`; libpam FFI only in
+      `metis-auth::ffi` (panic-safe callback, no fake success, wiped answers,
+      `PAM_USER` returned); fuzz target `auth_prompt`; end-to-end test against
+      real libpam via `pam_wrapper` (`--ignored`, see `docs/UBUNTU_DEV.md`)._
+- [x] **Replace `pam_check` copies** — `metis-rudp-host/src/pam_auth.rs`,
       `metis-secretsd/src/pam_auth.rs`, compositor lock (`lock.rs`) move to
       `metis-auth`; password-only behaviour unchanged; tests.
+      _Both copies deleted. Interactive OTP / key / `METIS-AUTH/1` prompts on the
+      lock screen and in Metis Remote are still to do (G4 / G6)._
 
 ### G2. `metis-greeter` (local login)
 

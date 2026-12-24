@@ -79,10 +79,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::state::MetisState;
-// PAM lives in `metis-rudp-host` (shared with the lock screen) so the network
-// host and the compositor use one libpam binding.
-pub use metis_rudp_host::pam_auth;
-
 /// Drops one specific benign Smithay log line.
 ///
 /// GTK creates short-lived sub-popups (text-entry selection menus, etc.) and

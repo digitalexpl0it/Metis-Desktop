@@ -214,7 +214,7 @@ impl MetisState {
                         if !state.lock.locked {
                             return;
                         }
-                        let session_user = crate::pam_auth::current_username().unwrap_or_default();
+                        let session_user = metis_auth::current_username().unwrap_or_default();
                         if session_user.is_empty() || username != session_user {
                             tracing::info!(
                                 %username,

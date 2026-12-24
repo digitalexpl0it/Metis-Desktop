@@ -1,0 +1,14 @@
+[package]
+name = "metis-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Interactive PAM conversation engine for Metis (lock screen, Metis Remote, vault, greeter); the only libpam FFI in the workspace"
+
+[dependencies]
+libc = "0.2"
+metis-protocol = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+zeroize = "1"

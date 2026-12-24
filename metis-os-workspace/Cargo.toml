@@ -20,6 +20,7 @@ members = [
     "metis-remote",
     "metis-rdp-host",
     "metis-polkit-agent",
+    "metis-auth",
     "metis-greeter",
     "metis-oidc",
     "metis-viewer",
@@ -44,6 +45,7 @@ serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+metis-auth = { path = "metis-auth" }
 metis-grid = { path = "metis-grid" }
 metis-protocol = { path = "metis-protocol" }
 metis-config = { path = "metis-config" }

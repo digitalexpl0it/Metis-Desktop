@@ -33,10 +33,10 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transfor
 use crate::focus::KeyboardFocusTarget;
 use crate::lock_auth_cues::{AuthCues, detect_auth_cues};
 use crate::night_light::{RenderTargetInfo, premultiply};
-use crate::pam_auth::{self, pam_check, pam_service};
 use crate::render::OutputStack;
 use crate::state::MetisState;
 use crate::text_layout::FontStack;
+use metis_auth::{current_username, pam_check, pam_service};
 
 /// Fixed Gaussian radius (in texels) used for the frosted lock background — a
 /// good deal heavier than the bar's backdrop blur.
@@ -367,7 +367,7 @@ impl MetisState {
         if self.lock.auth_in_flight {
             return;
         }
-        let username = pam_auth::current_username().unwrap_or_default();
+        let username = current_username().unwrap_or_default();
         if username.is_empty() {
             self.lock.status = Some("Cannot determine user".to_string());
             self.lock.clear_password();
@@ -1216,7 +1216,7 @@ fn current_display_name() -> Option<String> {
             }
         }
     }
-    pam_auth::current_username()
+    current_username()
 }
 
 /// Namespace + hash a sprite tag and integer parameters into a cache key

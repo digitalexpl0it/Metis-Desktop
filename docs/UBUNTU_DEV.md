@@ -125,6 +125,22 @@ sudo apt install -y fprintd libpam-fprintd libpam-u2f pamu2fcfg
 # then uncomment the auth sufficient lines in /etc/pam.d/metis (see asset comments)
 ```
 
+### PAM engine end-to-end test (optional)
+
+All PAM checks (lock screen, Metis Remote, vault) go through `metis-auth`. Its
+unit tests drive the conversation callback directly. An extra test runs real
+libpam with cwrap's `pam_wrapper` + `pam_matrix`, using a throwaway service and
+password file, so it needs no root and touches nothing in `/etc/pam.d`:
+
+```bash
+sudo apt install -y libpam-wrapper          # Arch: pam_wrapper
+cargo test -p metis-auth --test pam_wrapper -- --ignored
+# Without installing: unpack the .deb and point the test at it
+apt-get download libpam-wrapper && dpkg-deb -x libpam-wrapper_*.deb /tmp/pamwrap
+PAM_WRAPPER_LIB_DIR=/tmp/pamwrap/usr/lib/x86_64-linux-gnu \
+  cargo test -p metis-auth --test pam_wrapper -- --ignored
+```
+
 ### Keyring (Secret Service)
 
 Metis **owns the default session provider** (`metis-secretsd`) for

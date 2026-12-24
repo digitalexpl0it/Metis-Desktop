@@ -15,6 +15,7 @@ name = "metis-rudp-host"
 path = "src/main.rs"
 
 [dependencies]
+metis-auth = { workspace = true }
 metis-config = { workspace = true }
 metis-protocol = { workspace = true }
 libc = "0.2"

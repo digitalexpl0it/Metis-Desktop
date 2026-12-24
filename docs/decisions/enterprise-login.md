@@ -5,7 +5,7 @@
 **Roadmap:** [`TODO.md` → Phase 27](../../metis-os-workspace/TODO.md)  
 **Related:** [`secret-service-provider.md`](secret-service-provider.md),
 [`platform-floor.md`](platform-floor.md),
-[`metis-rudp-host/src/pam_auth.rs`](../../metis-os-workspace/metis-rudp-host/src/pam_auth.rs),
+[`metis-auth/`](../../metis-os-workspace/metis-auth) (PAM conversation engine; replaced `metis-rudp-host/src/pam_auth.rs`),
 [`metis-compositor/src/lock.rs`](../../metis-os-workspace/metis-compositor/src/lock.rs),
 [`assets/pam-metis`](../../metis-os-workspace/assets/pam-metis),
 [`docs/RUDP_CLIENT.md`](../RUDP_CLIENT.md),
@@ -229,15 +229,33 @@ Rules:
 - Answers are typed too; anything that fails to parse is a cancel.
 - Strings displayed to the user are sanitised (no control / ANSI sequences).
 
-`metis-auth` exposes a callback-driven API used by every caller:
+The schema lives in `metis-protocol::auth_prompt` (`AuthPrompt`, `AuthAnswer`,
+`decode` / `encode`, `sanitize_display`) so `pam_metis` (encode), `metis-auth`
+and the greeter (decode) share one definition. `device_flow` URLs must be
+`https`, list fields are capped, and a rich prompt sent with the wrong PAM
+style is refused. Fuzz target: `auth_prompt` (`docs/FUZZING.md`).
+
+`metis-auth` (landed) exposes a callback-driven API used by every caller:
 
 ```rust
+pub enum Prompt { Secret { label }, Visible { label }, Metis(AuthPrompt) }
+pub enum Info { Text(String), Error(String), Metis(AuthPrompt) }
 pub trait AuthUi {
-    fn on_prompt(&mut self, prompt: Prompt) -> Result<Answer, Cancelled>;
+    fn on_prompt(&mut self, prompt: Prompt) -> Result<Zeroizing<String>, Cancelled>;
     fn on_info(&mut self, info: Info);
 }
-pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi) -> Result<AuthOutcome, AuthError>;
+pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi, opts: AuthOptions)
+    -> Result<AuthOutcome /* PAM_USER after auth */, AuthError>;
 ```
+
+- `AuthOptions` defaults: `PAM_DISALLOW_NULL_AUTHTOK` and `pam_acct_mgmt`.
+- The libpam FFI lives only in `metis-auth`'s `ffi` module. The conversation
+  callback catches panics, frees and wipes partial answers, and returns
+  `PAM_CONV_ERR` on any cancel. It never fakes success.
+- Password-only callers (lock screen, Metis Remote, vault) use
+  `pam_check` / `PasswordUi`: the password answers hidden prompts, the username
+  answers visible ones, and `METIS-AUTH/1` prompts are cancelled because those
+  callers cannot show them yet.
 
 ## `pam_metis` (Rust port of `pam_oidc_device`)
 
@@ -391,7 +409,9 @@ local logins, independent of IdPs.
 
 - Replace the three password-only `pam_check` implementations
   (`metis-rudp-host/src/pam_auth.rs`, `metis-secretsd/src/pam_auth.rs`, and the
-  compositor lock via the host lib) with `metis-auth`.
+  compositor lock via the host lib) with `metis-auth`. **Done (G1):** all three
+  call `metis_auth::pam_check` with unchanged behaviour; the interactive
+  prompts below are still to do.
 - **Lock screen** (`metis-compositor/src/lock.rs`): render the same prompts
   (method picker limited to the session user's methods, IdP panel via a small
   out-of-process helper so WebKit never loads in the compositor).

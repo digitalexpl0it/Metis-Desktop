@@ -224,6 +224,10 @@ impl Vault {
     }
 
     fn pam_check_password(password: &str) -> Result<(), VaultError> {
+        // The vault has no biometric path, so an empty password never unlocks.
+        if password.is_empty() {
+            return Err(VaultError::AuthFailed);
+        }
         // Debug builds only: a release (packaged) daemon must never let an
         // environment variable stand in for the login password.
         let test_unlock = if cfg!(debug_assertions) {
@@ -234,9 +238,9 @@ impl Vault {
         let pam_ok = match test_unlock {
             Some(expected) if !expected.is_empty() && expected == password => true,
             _ => {
-                let user = crate::pam_auth::current_username().ok_or(VaultError::AuthFailed)?;
-                let service = crate::pam_auth::pam_service();
-                crate::pam_auth::pam_check(&service, &user, password)
+                let user = metis_auth::current_username().ok_or(VaultError::AuthFailed)?;
+                let service = metis_auth::pam_service();
+                metis_auth::pam_check(&service, &user, password)
             }
         };
         if pam_ok {

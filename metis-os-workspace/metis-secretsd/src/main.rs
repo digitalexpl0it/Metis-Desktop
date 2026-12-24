@@ -2,7 +2,6 @@
 //! provider is already on the session bus.
 
 mod dbus_api;
-mod pam_auth;
 mod vault;
 
 use std::process::ExitCode;
