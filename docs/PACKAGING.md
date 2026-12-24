@@ -251,6 +251,8 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 | `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) |
 | `/usr/bin/metis-polkit-agent` / `/usr/libexec/metis-polkit-agent` | Metis PolicyKit auth agent (session password dialogs) |
 | `/etc/pam.d/metis` | Lock-screen / Metis Remote PAM (`pam-metis` on Ubuntu, `pam-metis.arch` on Arch; NixOS generates it) |
+| `<libdir>/security/pam_metis.so` | Okta / OIDC sign-in PAM module (`pam-metis` crate): `usr/lib/x86_64-linux-gnu/security/` on Ubuntu, `usr/lib/security/` on Arch and Nix. Built by `cargo build --release -p pam-metis` (a `cdylib`, so `stage-fhs.sh` takes it from `release/libpam_metis.so`, or `PAM_METIS_SO`). Needs `ca-certificates` at runtime (system trust store). |
+| `/usr/share/metis/pam.d/metis-okta` | Example stack for `pam_metis` (`required`, flavour-specific). **Not** copied to `/etc/pam.d`; an administrator opts in (`docs/OKTA_SETUP.md` § 7). Nothing in `/etc/pam.d` references `pam_metis` by default. |
 
 ## Explicit non-goals (for now)
 

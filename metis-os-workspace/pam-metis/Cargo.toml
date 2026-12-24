@@ -1,0 +1,27 @@
+[package]
+name = "pam-metis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "pam_metis: PAM module that signs users in through an OIDC identity provider (Okta device flow) for the Metis greeter, TTY and SSH"
+
+[lib]
+name = "pam_metis"
+path = "src/lib.rs"
+# cdylib is the PAM module (`pam_metis.so`); rlib lets tests drive the sign-in
+# flow without libpam.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libc = "0.2"
+metis-oidc = { path = "../metis-oidc" }
+metis-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = "1"
+
+[dev-dependencies]
+metis-auth = { path = "../metis-auth" }
+metis-oidc = { path = "../metis-oidc", features = ["test-util"] }

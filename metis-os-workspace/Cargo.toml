@@ -23,6 +23,7 @@ members = [
     "metis-auth",
     "metis-greeter",
     "metis-oidc",
+    "pam-metis",
     "metis-viewer",
     "metis-gaming",
     "metis-capture",

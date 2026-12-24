@@ -14,7 +14,10 @@ mod error;
 pub mod http;
 pub mod jwt;
 pub mod mapping;
+pub mod qr;
 pub mod redact;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 
 pub use error::OidcError;
 
@@ -50,7 +53,7 @@ pub fn sanitize_display(text: &str, max_chars: usize) -> String {
         .collect()
 }
 
-pub(crate) fn now_unix() -> u64 {
+pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

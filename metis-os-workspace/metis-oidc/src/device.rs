@@ -332,8 +332,7 @@ fn code_challenge(verifier: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::tests::{DEVICE, TOKEN, metadata};
-    use crate::http::fake::FakeHttp;
+    use crate::testing::{DEVICE, FakeHttp, TOKEN, metadata};
 
     const AUTHORIZE: &str = r#"{"device_code":"dc-123","user_code":"ABCD-EFGH",
         "verification_uri":"https://example.okta.com/activate",

@@ -302,6 +302,21 @@ impl AuthAnswer {
 /// Make untrusted text safe to show: drop ANSI escape sequences and control
 /// characters, turn line breaks / tabs into spaces, cap at `max_chars`.
 pub fn sanitize_display(text: &str, max_chars: usize) -> String {
+    sanitize(text, max_chars, false)
+}
+
+/// Like [`sanitize_display`] but keeps line breaks (`\n`; `\r\n` becomes
+/// `\n`), for plain PAM info / error text that is laid out in lines, such as
+/// the terminal QR code `pam_metis` sends to non-Metis clients. Use
+/// [`MAX_TEXT_CHARS`] as the cap.
+pub fn sanitize_multiline(text: &str, max_chars: usize) -> String {
+    sanitize(text, max_chars, true)
+}
+
+/// Cap for multi-line plain text (a terminal QR code is ~1,100 characters).
+pub const MAX_TEXT_CHARS: usize = 4096;
+
+fn sanitize(text: &str, max_chars: usize, keep_newlines: bool) -> String {
     let mut out = String::with_capacity(text.len().min(max_chars));
     let mut chars = text.chars().peekable();
     let mut kept = 0;
@@ -323,6 +338,11 @@ pub fn sanitize_display(text: &str, max_chars: usize) -> String {
                     chars.next();
                 }
             }
+            '\n' if keep_newlines => {
+                out.push('\n');
+                kept += 1;
+            }
+            '\r' if keep_newlines && chars.peek() == Some(&'\n') => {}
             '\n' | '\r' | '\t' => {
                 out.push(' ');
                 kept += 1;
@@ -482,6 +502,22 @@ mod tests {
         };
         assert_eq!(methods.len(), MAX_LIST);
         assert_eq!(sanitize_display("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn multiline_keeps_line_breaks_only() {
+        assert_eq!(
+            sanitize_multiline("a\r\nb\nc\rd\te\u{1b}[31mf\u{7}", MAX_TEXT_CHARS),
+            "a\nb\nc d ef"
+        );
+        assert_eq!(sanitize_display("a\nb", 10), "a b");
+        let qr = "\u{2588}\u{2580}\u{2584} ".repeat(12);
+        let block = vec![qr.as_str(); 25].join("\n");
+        assert_eq!(sanitize_multiline(&block, MAX_TEXT_CHARS), block);
+        assert_eq!(
+            sanitize_multiline(&"x".repeat(9000), MAX_TEXT_CHARS).len(),
+            MAX_TEXT_CHARS
+        );
     }
 
     #[test]

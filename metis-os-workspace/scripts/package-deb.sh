@@ -98,7 +98,8 @@ build_binaries() {
       -p metis-encode \
       -p metis-rudp-host \
       -p metis-secretsd \
-      -p metis-indexd
+      -p metis-indexd \
+      -p pam-metis
   )
 }
 
@@ -111,7 +112,7 @@ write_control() {
       # Ubuntu 26.04 (resolute) ships libdisplay-info3 (0.3); libdisplay-info1 is gone.
       # Audio: libpulse0 (API), pulseaudio-utils (pactl), pipewire stack (session),
       # libopus0 (Metis Remote Opus), libasound2 (Viewer cpal).
-      depends="libgtk-4-1 (>= 4.22), libadwaita-1-0, libglib2.0-0t64 (>= 2.88), libpango-1.0-0, libcairo2, libgraphene-1.0-0, libseat1, libinput10, libudev1, libgbm1, libdrm2, libegl1, libgles2, libwayland-client0, libwayland-server0, libxkbcommon0, libpipewire-0.3-0t64 (>= 1.6), libpulse0, pulseaudio-utils, pipewire, pipewire-pulse, wireplumber, libopus0, libasound2t64, libssl3t64, libpam0g, libdisplay-info3, libeis1, liblcms2-2, libfreerdp3-3, libfreerdp-server3-3, libfreerdp-shadow3-3, libfreerdp-shadow-subsystem3-3, libwinpr3-3, xdg-desktop-portal, kitty, pkexec, polkitd, network-manager"
+      depends="libgtk-4-1 (>= 4.22), libadwaita-1-0, libglib2.0-0t64 (>= 2.88), libpango-1.0-0, libcairo2, libgraphene-1.0-0, libseat1, libinput10, libudev1, libgbm1, libdrm2, libegl1, libgles2, libwayland-client0, libwayland-server0, libxkbcommon0, libpipewire-0.3-0t64 (>= 1.6), libpulse0, pulseaudio-utils, pipewire, pipewire-pulse, wireplumber, libopus0, libasound2t64, libssl3t64, libpam0g, ca-certificates, libdisplay-info3, libeis1, liblcms2-2, libfreerdp3-3, libfreerdp-server3-3, libfreerdp-shadow3-3, libfreerdp-shadow-subsystem3-3, libwinpr3-3, xdg-desktop-portal, kitty, pkexec, polkitd, network-manager"
       if [[ "$BUNDLE_GTK4_LAYER_SHELL" != "1" ]]; then
         depends="${depends}, libgtk4-layer-shell0 (>= 1.3)"
       fi

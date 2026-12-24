@@ -13,6 +13,8 @@
 #   PAM_FLAVOR=debian|arch|none  — /etc/pam.d/metis stack (common-auth on
 #                                Debian/Ubuntu, system-auth on Arch; none for
 #                                NixOS, whose module declares the service)
+#   PAM_METIS_SO=path            — libpam_metis.so when it is not next to the
+#                                binaries (Nix installs cdylibs to $out/lib)
 #
 # Usage:
 #   STAGE=… WORKSPACE=… CARGO_TARGET_DIR=… BUNDLE_GTK4_LAYER_SHELL=1 \
@@ -125,6 +127,8 @@ mkdir -p \
   "$STAGE/usr/share/metis/widgets" \
   "$STAGE/usr/share/metis/dbus-1/services" \
   "$STAGE/usr/share/polkit-1/actions" \
+  "$STAGE/$PREFIX_LIBDIR/security" \
+  "$STAGE/usr/share/metis/pam.d" \
   "$STAGE/etc/pam.d"
 
 rel="$CARGO_TARGET_DIR/release"
@@ -133,6 +137,25 @@ for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote
   install -Dm755 "$rel/$bin" "$STAGE/usr/bin/$bin"
 done
 install -Dm755 "$rel/metis-polkit-agent" "$STAGE/usr/libexec/metis-polkit-agent"
+
+# pam_metis: the Okta/OIDC PAM module (Phase 27). Lives in the distro's PAM
+# module directory ($PREFIX_LIBDIR/security: usr/lib/x86_64-linux-gnu/security
+# on Debian/Ubuntu, usr/lib/security on Arch). Nothing in /etc/pam.d uses it
+# until an administrator opts in; see usr/share/metis/pam.d/ for a stack.
+pam_metis_so="${PAM_METIS_SO:-}"
+if [[ -z "$pam_metis_so" ]]; then
+  for candidate in "$rel/libpam_metis.so" "$rel/../lib/libpam_metis.so"; do
+    if [[ -f "$candidate" ]]; then
+      pam_metis_so="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$pam_metis_so" || ! -f "$pam_metis_so" ]]; then
+  echo "ERROR: missing libpam_metis.so (cargo build --release -p pam-metis, or set PAM_METIS_SO)" >&2
+  exit 1
+fi
+install -Dm755 "$pam_metis_so" "$STAGE/$PREFIX_LIBDIR/security/pam_metis.so"
 # Metis-scoped path only — never /usr/share/dbus-1/services/ (that path is owned
 # by gnome-keyring on Ubuntu/Debian and breaks .deb upgrades). metis-session
 # prepends /usr/share/metis to XDG_DATA_DIRS so D-Bus activation still finds it.
@@ -158,6 +181,11 @@ case "$PAM_FLAVOR" in
   arch) install -Dm644 "$ASSETS_DIR/pam-metis.arch" "$STAGE/etc/pam.d/metis" ;;
   none) ;;
   *) echo "ERROR: PAM_FLAVOR must be debian, arch or none (got: $PAM_FLAVOR)" >&2; exit 1 ;;
+esac
+case "$PAM_FLAVOR" in
+  debian) install -Dm644 "$ASSETS_DIR/pam-metis-okta" "$STAGE/usr/share/metis/pam.d/metis-okta" ;;
+  arch) install -Dm644 "$ASSETS_DIR/pam-metis-okta.arch" "$STAGE/usr/share/metis/pam.d/metis-okta" ;;
+  *) ;;
 esac
 install -Dm644 "$WORKSPACE/packaging/polkit/org.metis.policy" \
   "$STAGE/usr/share/polkit-1/actions/org.metis.policy"

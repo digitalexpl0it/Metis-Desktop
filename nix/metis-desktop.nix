@@ -127,6 +127,7 @@ rustPlatform.buildRustPackage rec {
     "-p" "metis-rudp-host"
     "-p" "metis-secretsd"
     "-p" "metis-indexd"
+    "-p" "pam-metis"
   ];
 
   doCheck = false;
@@ -143,6 +144,7 @@ rustPlatform.buildRustPackage rec {
     ln -s "$out/bin" "$fake_target/release"
     STAGE="$TMPDIR/metis-stage" WORKSPACE="$PWD" CARGO_TARGET_DIR="$fake_target" \
       PREFIX_LIBDIR=usr/lib PAM_FLAVOR=none \
+      PAM_METIS_SO="$out/lib/libpam_metis.so" \
       bash scripts/stage-fhs.sh
     rm -rf "$TMPDIR/metis-stage/usr/bin"
     cp -a "$TMPDIR/metis-stage/usr/." "$out/"

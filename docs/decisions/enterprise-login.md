@@ -228,6 +228,9 @@ Rules:
   `serde_json` into typed enums; unknown `type` → render `message` as text.
 - Answers are typed too; anything that fails to parse is a cancel.
 - Strings displayed to the user are sanitised (no control / ANSI sequences).
+  Prompt labels are single-line (`sanitize_display`); plain info / error text
+  keeps its line breaks (`sanitize_multiline`, 4096 characters) so a module's
+  terminal QR code still renders.
 
 The schema lives in `metis-protocol::auth_prompt` (`AuthPrompt`, `AuthAnswer`,
 `decode` / `encode`, `sanitize_display`) so `pam_metis` (encode), `metis-auth`
@@ -258,6 +261,26 @@ pub fn authenticate(service: &str, user: &str, ui: &mut dyn AuthUi, opts: AuthOp
   callers cannot show them yet.
 
 ## `pam_metis` (Rust port of `pam_oidc_device`)
+
+### Status: core sign-in (G3, first slice)
+
+`pam-metis/` (`cdylib` + `rlib`) implements the core Okta/OIDC sign-in. The
+rlib exposes `flow::authenticate`, the whole state machine behind small traits
+(`Conversation`, `Host`, `Audit`, `HttpClient`), so it is tested end to end
+with a scripted IdP and no libpam; `ffi.rs` is the only file with `unsafe`.
+
+| Topic | Behaviour |
+|---|---|
+| Module arguments | `ui=metis` (rich `METIS-AUTH/1` prompts; default is plain PAM text), `config=PATH` (`/etc/metis/auth.json`), `links=PATH` (`/var/lib/metis/auth/users.json`), `idp=NAME` (`okta`), `debug`. Paths must be absolute. A bad value is `PAM_AUTHINFO_UNAVAIL`; unknown arguments are logged and ignored. |
+| Files | `auth.json` and `users.json` must be regular files (no final symlink), owned by root (by the caller when not root: development and tests), not writable by group or others, at most 1 MiB. The config holds no secret, so world-readable (0644) is fine; use 0640 or 0600 if you prefer. Checked on the opened descriptor. A missing `users.json` is an empty table; an insecure or malformed one fails closed. |
+| Return codes | Unusable config or links, bad arguments: `PAM_AUTHINFO_UNAVAIL`, silently, so a stack with a fallback keeps working. Every other failure, including an unknown user: `PAM_AUTH_ERR`. A panic: `PAM_SYSTEM_ERR`. `setcred` is `PAM_SUCCESS`; `acct_mgmt` and the session hooks are `PAM_IGNORE` (provisioning and keyring hand-off are G5). |
+| Pre-flight | Before any network call the typed name must be a valid local account (unknown names get a 2 s delay and the generic "Sign-in failed.", the same message a rejected sign-in gets) or an e-mail in `allowed_domains`. |
+| Policy | Signature, `iss`, `aud`, `azp`, freshness (`require_fresh_auth`), MFA (`policy.require_mfa` or the IdP's `require_mfa`), and `allowed_groups` against `groups_claim` (default `groups`; Okta needs the `groups` scope and a groups claim on the authorization server, see `docs/OKTA_SETUP.md`). |
+| Mapping | A link in `users.json` beats the claim rule. A typed local name becomes `expect_user`; a typed e-mail must equal the signed-in account's e-mail and sets `PAM_USER` to the mapped account. Claim-rule mapping never reaches accounts below UID 1000 (root, system users): those need an explicit link. The mapped account must exist locally. |
+| Prompts | With `ui=metis`: one `device_flow` prompt (the answer must be `{"action":"continue"}`; anything else cancels), then a `waiting` info per poll interval; each is a round trip, so a UI that went away cancels the poll. Without it: one `TEXT_INFO` with URL, code and a terminal QR, then silent polling. |
+| Audit | `pam_syslog` (`authpriv`, tagged with the PAM service): `sign-in succeeded user=… idp=… via=<link or claim_rule> mfa=…` and `sign-in failed user=… idp=… reason=<code>`. Never tokens, device codes, user codes or e-mail addresses (a typed e-mail is logged as `<idp-account>`). |
+| Example stack | `/usr/share/metis/pam.d/metis-okta`: `auth required pam_metis.so ui=metis`, then the distro's account and session includes. **Not** installed to `/etc/pam.d`; `required`, never `sufficient`, so a failed Okta sign-in cannot fall through to a password. The multi-method jump stack below needs the method picker (G4). |
+| Linking | `pam_metis::links::link_account` / `unlink_account`: atomic 0600 writes, idempotent, refuse to bind a `sub` that belongs to another account or to replace an existing account's identity. The Settings / polkit front end (G5) calls them. |
 
 ### What we port (behaviour, from upstream docs/tests)
 

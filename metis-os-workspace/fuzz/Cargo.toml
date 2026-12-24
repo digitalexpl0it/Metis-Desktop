@@ -8,6 +8,7 @@
 #   cargo +nightly fuzz run icon_bytes
 #   cargo +nightly fuzz run shm_ring
 #   cargo +nightly fuzz run auth_prompt
+#   cargo +nightly fuzz run pam_metis_config
 #
 # Do not gate PR CI on long fuzz runs.
 
@@ -25,6 +26,8 @@ libfuzzer-sys = "0.4"
 metis-protocol = { path = "../metis-protocol" }
 metis-config = { path = "../metis-config" }
 metis-remote = { path = "../metis-remote" }
+metis-oidc = { path = "../metis-oidc" }
+pam-metis = { path = "../pam-metis" }
 serde_json = "1"
 
 [[bin]]
@@ -58,6 +61,13 @@ bench = false
 [[bin]]
 name = "auth_prompt"
 path = "fuzz_targets/auth_prompt.rs"
+doc = false
+test = false
+bench = false
+
+[[bin]]
+name = "pam_metis_config"
+path = "fuzz_targets/pam_metis_config.rs"
 doc = false
 test = false
 bench = false

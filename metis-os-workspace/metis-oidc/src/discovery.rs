@@ -93,30 +93,9 @@ pub fn discover(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::http::fake::FakeHttp;
-
-    pub const ISSUER: &str = "https://example.okta.com/oauth2/default";
-    pub const DEVICE: &str = "https://example.okta.com/oauth2/default/v1/device/authorize";
-    pub const TOKEN: &str = "https://example.okta.com/oauth2/default/v1/token";
-    pub const JWKS: &str = "https://example.okta.com/oauth2/default/v1/keys";
-
-    pub fn metadata_json(issuer: &str, token: &str) -> String {
-        serde_json::json!({
-            "issuer": issuer,
-            "device_authorization_endpoint": DEVICE,
-            "token_endpoint": token,
-            "jwks_uri": JWKS,
-            "code_challenge_methods_supported": ["S256"],
-            "grant_types_supported": ["authorization_code", DEVICE_CODE_GRANT],
-        })
-        .to_string()
-    }
-
-    pub fn metadata() -> ProviderMetadata {
-        serde_json::from_str(&metadata_json(ISSUER, TOKEN)).unwrap()
-    }
+    use crate::testing::{DEVICE, FakeHttp, ISSUER, TOKEN, metadata_json};
 
     #[test]
     fn accepts_matching_issuer() {

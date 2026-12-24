@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::OidcError;
 use crate::device::PkceMode;
 use crate::http::require_https;
+use crate::jwt::VerifiedIdentity;
 use crate::mapping::MappingRules;
 
 pub const DEFAULT_AUTH_CONFIG: &str = "/etc/metis/auth.json";
@@ -32,6 +33,10 @@ pub struct IdpConfig {
     /// Reject tokens from an IdP session that predates this sign-in.
     pub require_fresh_auth: bool,
     pub max_poll_seconds: u64,
+    /// The ID token must list one of these groups (empty: no group check).
+    pub allowed_groups: Vec<String>,
+    /// Claim holding the user's groups (`groups` for Okta).
+    pub groups_claim: String,
     /// Extra hosts allowed for discovery endpoints (e.g. Google).
     pub extra_endpoint_hosts: Vec<String>,
 }
@@ -50,6 +55,8 @@ impl Default for IdpConfig {
             require_mfa: false,
             require_fresh_auth: true,
             max_poll_seconds: DEFAULT_MAX_POLL_SECS,
+            allowed_groups: Vec::new(),
+            groups_claim: "groups".into(),
             extra_endpoint_hosts: Vec::new(),
         }
     }
@@ -69,7 +76,28 @@ impl IdpConfig {
         if self.max_poll_seconds == 0 {
             return Err(OidcError::Config("max_poll_seconds must be > 0".into()));
         }
+        if !self.allowed_groups.is_empty() && self.groups_claim.trim().is_empty() {
+            return Err(OidcError::Config(
+                "allowed_groups needs a groups_claim".into(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Group policy: when `allowed_groups` is set, the identity must carry
+    /// at least one of them in `groups_claim`.
+    pub fn authorize(&self, identity: &VerifiedIdentity) -> Result<(), OidcError> {
+        if self.allowed_groups.is_empty() {
+            return Ok(());
+        }
+        let groups = identity.groups(&self.groups_claim);
+        if groups.iter().any(|g| self.allowed_groups.contains(g)) {
+            Ok(())
+        } else {
+            Err(OidcError::NotAuthorized(
+                "the account is not in a group allowed to sign in here".into(),
+            ))
+        }
     }
 
     pub fn mapping_rules(&self) -> MappingRules {
@@ -140,6 +168,54 @@ mod tests {
         assert_eq!(idp.use_pkce, PkceMode::Auto);
         assert!(idp.require_fresh_auth);
         assert_eq!(idp.mapping_rules().allowed_domains, vec!["acme.com"]);
+    }
+
+    #[test]
+    fn group_policy() {
+        let mut idp = parse_idp(ADR_EXAMPLE, "okta").unwrap();
+        let identity = |groups: serde_json::Value| VerifiedIdentity {
+            sub: "00u1".into(),
+            email: None,
+            email_verified: None,
+            preferred_username: None,
+            name: None,
+            amr: Vec::new(),
+            auth_time: None,
+            iat: 0,
+            exp: 0,
+            alg: "RS256".into(),
+            kid: None,
+            claims: serde_json::json!({ "groups": groups })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        };
+        assert!(idp.authorize(&identity(serde_json::json!([]))).is_ok());
+        idp.allowed_groups = vec!["metis-users".into()];
+        assert!(
+            idp.authorize(&identity(serde_json::json!(["everyone", "metis-users"])))
+                .is_ok()
+        );
+        assert!(
+            idp.authorize(&identity(serde_json::json!("metis-users")))
+                .is_ok()
+        );
+        for bad in [
+            serde_json::json!(["everyone"]),
+            serde_json::json!([]),
+            serde_json::json!(null),
+            serde_json::json!(7),
+        ] {
+            assert!(
+                matches!(
+                    idp.authorize(&identity(bad)),
+                    Err(OidcError::NotAuthorized(_))
+                ),
+                "denied"
+            );
+        }
+        idp.groups_claim.clear();
+        assert!(idp.validate().is_err());
     }
 
     #[test]

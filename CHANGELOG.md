@@ -18,6 +18,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   account linking) for the upcoming enterprise sign-in, plus a CLI to verify a
   tenant. `docs/OKTA_SETUP.md` walks through the Okta side.
 - **`metis-protocol::greetd`:** own implementation of the greetd IPC framing.
+- **`pam_metis` (preview).** A PAM module that signs a user in through Okta (or
+  another OIDC provider) with the device flow: it shows a URL, code and QR code,
+  waits for approval, verifies the signed ID token (MFA, fresh sign-in, optional
+  group membership) and maps it to a local account. It is installed but not
+  enabled; an administrator opts in with an example stack
+  (`/usr/share/metis/pam.d/metis-okta`). Fails closed, logs to `authpriv`
+  without tokens or e-mail addresses, and only reads root-owned config. Setup
+  in `docs/OKTA_SETUP.md`. New `allowed_groups` / `groups_claim` IdP settings.
+- **`metis-auth --example pam_login`:** run one PAM login from a terminal to try
+  `pam_metis` against a real tenant under `pam_wrapper`, without root.
 
 ### Changed
 

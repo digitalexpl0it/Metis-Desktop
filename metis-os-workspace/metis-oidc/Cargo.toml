@@ -13,7 +13,13 @@ path = "src/lib.rs"
 name = "metis-oidc-probe"
 path = "src/bin/probe.rs"
 
+[features]
+# Scripted HTTP transport and a fake IdP that signs ID tokens (for tests of
+# code built on this crate, e.g. pam-metis). Never enabled in release builds.
+test-util = ["dep:aws-lc-rs"]
+
 [dependencies]
+aws-lc-rs = { version = "1", optional = true }
 base64 = "0.23"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }

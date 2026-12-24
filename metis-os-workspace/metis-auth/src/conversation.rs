@@ -1,6 +1,8 @@
 //! Safe side of the PAM conversation: classify one message and ask the UI.
 
-use metis_protocol::auth_prompt::{self, MAX_FIELD_CHARS, PamStyle, sanitize_display};
+use metis_protocol::auth_prompt::{
+    self, MAX_FIELD_CHARS, MAX_TEXT_CHARS, PamStyle, sanitize_display, sanitize_multiline,
+};
 use zeroize::Zeroizing;
 
 use crate::{AuthUi, Cancelled, Info, Prompt};
@@ -56,7 +58,10 @@ impl<'a> Conversation<'a> {
                 return self.fail(style);
             }
         };
+        // Prompt labels stay single-line; info / error text keeps its line
+        // breaks (a terminal QR code is laid out in lines).
         let plain = || sanitize_display(text, MAX_FIELD_CHARS);
+        let lines = || sanitize_multiline(text, MAX_TEXT_CHARS);
         match style {
             Style::Secret | Style::Visible => {
                 let prompt = match (rich, style) {
@@ -75,8 +80,8 @@ impl<'a> Conversation<'a> {
             Style::Info | Style::Error => {
                 self.ui.on_info(match (rich, style) {
                     (Some(prompt), _) => Info::Metis(prompt),
-                    (None, Style::Info) => Info::Text(plain()),
-                    (None, _) => Info::Error(plain()),
+                    (None, Style::Info) => Info::Text(lines()),
+                    (None, _) => Info::Error(lines()),
                 });
                 Ok(None)
             }
@@ -157,7 +162,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             ui.infos,
-            vec![Info::Text("Touch key".into()), Info::Error("Bad".into())]
+            vec![Info::Text("Touch\nkey".into()), Info::Error("Bad".into())]
         );
     }
 

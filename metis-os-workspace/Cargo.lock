@@ -4260,6 +4260,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pam-metis"
+version = "0.1.36"
+dependencies = [
+ "libc",
+ "metis-auth",
+ "metis-oidc",
+ "metis-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "pango"
 version = "0.22.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

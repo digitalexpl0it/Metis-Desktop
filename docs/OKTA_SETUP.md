@@ -5,8 +5,9 @@ How to configure an Okta org so Metis can sign users in with the OAuth 2.0
 code, the user approves in Okta (with MFA), and `pam_metis` verifies the
 returned ID token.
 
-> **Status:** preview. The Okta side below is tested end to end with `curl`.
-> The Metis pieces (`pam_metis`, the greeter's IdP panel, Settings
+> **Status:** preview. The Okta side below is tested end to end with `curl`
+> and `metis-oidc-probe`, and `pam_metis` (core sign-in) is available behind an
+> opt-in PAM stack (§7). The greeter's IdP panel and Settings
 > "Work or school account") are in progress; see
 > [`decisions/enterprise-login.md`](decisions/enterprise-login.md) and
 > `TODO.md` Phase 27.
@@ -232,32 +233,95 @@ account check failed (for example the approving Okta account doesn't map to
 
 ## 7. Configure Metis
 
-Once `pam_metis` lands, the tenant goes in `/etc/metis/auth.json` (root-owned;
-see the ADR for the full schema):
+The tenant goes in `/etc/metis/auth.json`. `pam_metis` refuses the file unless
+it is a regular file (not a symlink) owned by root and not writable by group or
+others (`sudo chown root:root` and `chmod 640`). A missing or unsafe file makes
+the module report "unavailable" and log why to `authpriv`; it never signs
+anyone in. See the ADR for the full schema:
 
 ```json
 {
   "version": 1,
-  "methods": ["local", "okta"],
+  "policy": { "require_mfa": true },
   "idps": {
     "okta": {
       "label": "Okta",
       "issuer": "https://<okta-domain>/oauth2/default",
       "client_id": "<client-id>",
-      "scopes": ["openid", "profile", "email", "offline_access"],
+      "scopes": ["openid", "profile", "email", "groups"],
       "claim_field": "email",
+      "claim_regex": "^([a-z0-9._-]+)@example\\.com$",
       "allowed_domains": ["example.com"],
-      "web_allowed_hosts": ["<okta-domain>"]
+      "allowed_groups": ["metis-users"],
+      "groups_claim": "groups"
     }
   }
 }
 ```
 
+`policy.require_mfa` (or `require_mfa` on the IdP) demands `mfa` in the ID
+token's `amr`; `require_fresh_auth` (default on) rejects an Okta session that
+predates the sign-in.
+
+**Restricting by group (optional).** With `allowed_groups`, the ID token must
+list one of the groups. In the admin console go to **Security → API →
+Authorization Servers → default → Claims → Add Claim**: name `groups`,
+include in **ID Token** (Always), value type **Groups**, filter *Matches regex*
+`.*` (or a prefix such as `metis-`). Without the claim, every sign-in is
+refused as "not in an allowed group"; `metis-oidc-probe --json` shows which
+claims arrive.
+
 **Mapping Okta users to local accounts:** an admin regex
-(`jane@acme.com` → `jane`) for consistent naming, or a per-user verified
-**link** from Settings when names differ (e.g. local `drose` ↔
-`dr@example.com`). Links bind Okta's `sub`, never a typed email. See the ADR's
-*Self-link* section.
+(`jane@acme.com` → `jane`) for consistent naming, or a per-user **link** when
+names differ (e.g. local `drose` ↔ `dr@example.com`). Links bind Okta's `sub`,
+never a typed email, and win over the regex. They live in
+`/var/lib/metis/auth/users.json` (root, 0600):
+
+```json
+{ "drose": { "idp": "okta", "sub": "00u1abc…" } }
+```
+
+Get the `sub` from `metis-oidc-probe --json`. (A Settings page that writes
+links, after the user signs in once as themselves, is planned; the library
+side is `pam_metis::links::link_account`.) A regex-mapped sign-in can only
+reach regular accounts (UID 1000 and up); `root` and system accounts need an
+explicit link.
+
+### Try `pam_metis` without root
+
+`metis-auth` ships a small CLI that runs one PAM login, so you can exercise
+the real module against your tenant under cwrap's `pam_wrapper` (no PAM files
+touched, no root). The config and link files must belong to you for this test:
+
+```bash
+sudo apt install libpam-wrapper                    # Arch: pam_wrapper
+cd metis-os-workspace
+cargo build -p pam-metis -p metis-auth --example pam_login
+mkdir -p /tmp/pm/services
+install -m600 /path/to/auth.json /tmp/pm/auth.json
+echo '{}' > /tmp/pm/users.json && chmod 600 /tmp/pm/users.json
+cat > /tmp/pm/services/metis-test <<EOF
+auth required $PWD/target/debug/libpam_metis.so config=/tmp/pm/auth.json links=/tmp/pm/users.json ui=metis
+EOF
+PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=/tmp/pm/services \
+  LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libpam_wrapper.so \
+  ./target/debug/examples/pam_login metis-test "$USER"
+```
+
+Open the printed URL, enter the code, approve with MFA, and the tool prints
+the local account that `PAM_USER` ended up as. Drop `ui=metis` to see the plain
+text (URL, code, QR) that SSH and console logins get. Use the service names
+from your `services/` directory (`metis-test` above); they are not commands.
+`debug` in the module arguments adds IdP error detail to the log.
+
+### Use it for real
+
+The package installs `pam_metis.so` into the distro's PAM module directory and
+an example stack at `/usr/share/metis/pam.d/metis-okta`. Nothing enables it:
+copy the stack to `/etc/pam.d/` and point a service at it (the Metis greeter's
+method picker lands later; until then it is useful for `sshd` or a test
+service). Use `required`, never `sufficient`, so a failed sign-in cannot fall
+through to a password. Test in a VM or with a second root shell open.
 
 ## Troubleshooting
 

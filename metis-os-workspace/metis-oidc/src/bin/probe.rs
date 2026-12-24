@@ -440,17 +440,8 @@ fn not_approved(args: &Args, result: &str, message: &str) -> u8 {
 }
 
 fn print_qr(url: &str) {
-    use qrcode::render::unicode::Dense1x2;
-    match qrcode::QrCode::new(url.as_bytes()) {
-        Ok(code) => {
-            let image = code
-                .render::<Dense1x2>()
-                .dark_color(Dense1x2::Light)
-                .light_color(Dense1x2::Dark)
-                .quiet_zone(true)
-                .build();
-            eprintln!("{image}");
-        }
+    match metis_oidc::qr::render(url) {
+        Ok(image) => eprintln!("{image}"),
         Err(err) => eprintln!("(QR code unavailable: {err})"),
     }
 }

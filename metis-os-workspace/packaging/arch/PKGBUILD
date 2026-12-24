@@ -29,6 +29,7 @@ depends=(
   libdrm
   libdisplay-info
   pam
+  ca-certificates
   'pipewire>=1.6'
   pipewire-pulse
   wireplumber
@@ -99,7 +100,7 @@ fi
 _metis_bins=(
   metis-compositor metis-shell metis-settings metis-portal metis-remote
   metis-rdp-host metis-polkit-agent metis-viewer metis-screenshot metis-gaming
-  metis-encode metis-rudp-host metis-secretsd metis-indexd
+  metis-encode metis-rudp-host metis-secretsd metis-indexd pam-metis
 )
 
 prepare() {

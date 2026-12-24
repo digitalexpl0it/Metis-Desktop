@@ -80,6 +80,19 @@ impl VerifiedIdentity {
         self.claims.get(field).and_then(Value::as_str)
     }
 
+    /// Group names from a claim (`groups`): a string array, or one string.
+    pub fn groups(&self, claim: &str) -> Vec<String> {
+        match self.claims.get(claim) {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            Some(Value::String(one)) => vec![one.clone()],
+            _ => Vec::new(),
+        }
+    }
+
     /// Best human-readable account name for messages.
     pub fn display_name(&self) -> &str {
         self.preferred_username
@@ -262,57 +275,18 @@ pub fn verify_id_token(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
-
-    use aws_lc_rs::rand::SystemRandom;
-    use aws_lc_rs::signature::{self, KeyPair, RsaKeyPair};
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
 
     use super::*;
-    use crate::discovery::tests::{ISSUER, JWKS, metadata};
-    use crate::http::fake::FakeHttp;
-
-    const CLIENT: &str = "client-1";
-    const KID: &str = "test-key-1";
-
-    /// Generated per test run; no private key is committed to the repo.
-    fn key() -> &'static RsaKeyPair {
-        static KEY: OnceLock<RsaKeyPair> = OnceLock::new();
-        KEY.get_or_init(|| RsaKeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap())
-    }
+    use crate::testing::{
+        CLIENT_ID as CLIENT, FakeHttp, ISSUER, JWKS, KID, id_token as token, jwks_json, metadata,
+        sign, valid_claims,
+    };
 
     fn b64(bytes: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(bytes)
-    }
-
-    fn jwks_json(kid: &str) -> String {
-        let public = key().public_key();
-        json!({"keys": [{
-            "kty": "RSA", "alg": "RS256", "use": "sig", "kid": kid,
-            "n": b64(public.modulus().big_endian_without_leading_zero()),
-            "e": b64(public.exponent().big_endian_without_leading_zero()),
-        }]})
-        .to_string()
-    }
-
-    fn sign(header: Value, claims: &Value) -> String {
-        let message = format!(
-            "{}.{}",
-            b64(header.to_string().as_bytes()),
-            b64(claims.to_string().as_bytes())
-        );
-        let mut sig = vec![0; key().public_modulus_len()];
-        key()
-            .sign(
-                &signature::RSA_PKCS1_SHA256,
-                &SystemRandom::new(),
-                message.as_bytes(),
-                &mut sig,
-            )
-            .unwrap();
-        format!("{message}.{}", b64(&sig))
     }
 
     fn now() -> u64 {
@@ -320,17 +294,7 @@ mod tests {
     }
 
     fn claims() -> Value {
-        let now = now();
-        json!({
-            "sub": "00u1", "iss": ISSUER, "aud": CLIENT, "iat": now, "exp": now + 3600,
-            "auth_time": now - 30, "amr": ["pwd", "otp", "mfa"],
-            "email": "jane@example.com", "preferred_username": "jane@example.com",
-            "name": "Jane Example",
-        })
-    }
-
-    fn token(claims: &Value) -> String {
-        sign(json!({"alg": "RS256", "kid": KID}), claims)
+        valid_claims("00u1", "jane@example.com", now() - 30)
     }
 
     fn policy() -> VerifyPolicy {
@@ -446,7 +410,7 @@ mod tests {
         let http = FakeHttp::default();
         http.push(JWKS, 200, jwks_json("rotated-key"));
         let mut cache = JwksCache::default();
-        let t = sign(json!({"alg": "RS256", "kid": "rotated-key"}), &claims());
+        let t = sign(&json!({"alg": "RS256", "kid": "rotated-key"}), &claims());
         verify_id_token(&http, &metadata(), &mut cache, &policy(), &t, now()).unwrap();
         assert_eq!(http.gets.borrow().len(), 1);
 
@@ -456,7 +420,7 @@ mod tests {
         verify_id_token(&http, &metadata(), &mut cache, &policy(), &t, now()).unwrap();
         assert_eq!(http.gets.borrow().len(), 2);
 
-        let missing = sign(json!({"alg": "RS256", "kid": "nope"}), &claims());
+        let missing = sign(&json!({"alg": "RS256", "kid": "nope"}), &claims());
         http.push(JWKS, 200, jwks_json("rotated-key"));
         let err = verify_id_token(&http, &metadata(), &mut cache, &policy(), &missing, now())
             .unwrap_err();

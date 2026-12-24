@@ -141,6 +141,27 @@ PAM_WRAPPER_LIB_DIR=/tmp/pamwrap/usr/lib/x86_64-linux-gnu \
   cargo test -p metis-auth --test pam_wrapper -- --ignored
 ```
 
+### `pam_metis` module tests (optional)
+
+`pam-metis` is both the PAM module (`cdylib`) and a library. The sign-in flow is
+unit-tested through the library with a scripted identity provider, so plain
+`cargo test -p pam-metis` covers it without libpam or a network. A second test
+loads the real `pam_metis.so` into real libpam under `pam_wrapper` (argument,
+configuration and pre-flight failures, message delivery, panic containment).
+`cargo test` does not build the `.so`, so build it first:
+
+```bash
+sudo apt install -y libpam-wrapper          # Arch: pam_wrapper
+cargo build -p pam-metis
+cargo test -p pam-metis --test pam_wrapper -- --ignored
+# or with an unpacked copy of the package, as above:
+PAM_WRAPPER_LIB_DIR=/tmp/pamwrap/usr/lib/x86_64-linux-gnu \
+  cargo test -p pam-metis --test pam_wrapper -- --ignored
+```
+
+To try a real sign-in against an Okta tenant without root, see
+[`OKTA_SETUP.md`](OKTA_SETUP.md) § 7 (`metis-auth --example pam_login`).
+
 ### Keyring (Secret Service)
 
 Metis **owns the default session provider** (`metis-secretsd`) for

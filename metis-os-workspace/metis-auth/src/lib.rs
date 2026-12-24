@@ -39,9 +39,10 @@ pub enum Prompt {
 /// A message to show without an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Info {
-    /// `PAM_TEXT_INFO`, e.g. "Place your finger on the reader".
+    /// `PAM_TEXT_INFO`, e.g. "Place your finger on the reader". Sanitised,
+    /// line breaks kept (it may be a terminal QR code); render it as-is.
     Text(String),
-    /// `PAM_ERROR_MSG`.
+    /// `PAM_ERROR_MSG`. Sanitised, line breaks kept.
     Error(String),
     Metis(AuthPrompt),
 }

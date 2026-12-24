@@ -1,0 +1,21 @@
+#%PAM-1.0
+# Example PAM stack: sign in with Okta / OIDC (Arch Linux).
+#
+# NOT installed to /etc/pam.d automatically. To use it, copy it and point the
+# Metis greeter (or sshd, login, ...) at the service name:
+#
+#   sudo install -m644 /usr/share/metis/pam.d/metis-okta /etc/pam.d/metis-okta
+#
+# pam_metis reads /etc/metis/auth.json (idps.okta) and the account links in
+# /var/lib/metis/auth/users.json; both must be root-owned and not writable by
+# group or others. See docs/OKTA_SETUP.md.
+#
+#   ui=metis   rich device-code screen for the Metis greeter. Remove it for
+#              TTY / SSH logins: the URL, code and a QR code arrive as text.
+#   idp=NAME   which idps.<NAME> entry to use (default: okta)
+#
+# `required`: a failed or unavailable Okta sign-in never falls through to a
+# password. The local account checks still run after a successful sign-in.
+auth      required   pam_metis.so ui=metis
+account   include    system-auth
+session   include    system-login

@@ -3075,23 +3075,40 @@ Opened **2026-12-23**. Full design: ADR
       `azp`, `auth_time` freshness, `require_mfa`; link-first identity mapping;
       `auth.json` `idps` subset; fixture redaction) + `metis-oidc-probe` CLI.
       Network-free tests with a scripted transport and per-run RSA keys.
-- [ ] **Crate `pam-metis`** (`cdylib` → `pam_metis.so`): `unsafe` confined to
-      `ffi`, `catch_unwind` on every export, no async runtime, blocking
-      `ureq` + rustls (aws-lc-rs), `zeroize` for secrets.
-- [ ] **Device flow** — RFC 8628 request/poll (`authorization_pending`,
+- [x] **Crate `pam-metis`** (`cdylib` + `rlib` → `pam_metis.so`): `unsafe`
+      confined to `ffi`, `catch_unwind` on every export, no async runtime,
+      blocking `ureq` + rustls (aws-lc-rs), `zeroize` for secrets,
+      `-z nodelete`. _First slice (core Okta sign-in) landed: args
+      `ui=metis config= links= idp= debug`; root-owned, non-symlink, not
+      group/other-writable config and `users.json`; `stage-fhs.sh` installs
+      `pam_metis.so`; example stack `usr/share/metis/pam.d/metis-okta`
+      (not enabled by default)._
+- [x] **Device flow** — RFC 8628 request/poll (`authorization_pending`,
       `slow_down`, `expired_token`, `access_denied`), monotonic backoff,
       `max_poll_seconds`, PKCE S256 opt-in (`always`; `auto` omits it).
-- [ ] **Validation** — UserInfo + local JWKS signature check (`iss`/`aud`/`azp`/
-      time claims), `sub` binding, `amr` MFA policy, group/role authorization,
-      pre-flight access control, fail-closed on every path.
-- [ ] **Claim mapping** — `claim_field` / `claim_regex` (required) / capture
-      group / case sensitivity; `pam_set_item(PAM_USER)` remap.
-- [ ] **Terminal fallback** — plain prompt + optional QR for `sshd`/`login`.
-- [ ] **Audit** — `LOG_AUTHPRIV` events, debug/verbose with PII warning.
-- [ ] **Tests** — port upstream test matrix; mock IdP server; PAM-stack tests
-      with `pamtester` in Ubuntu 26.04 + Arch CI containers; fuzz config + claims.
-- [ ] **Attribution** — `pam-metis/THIRD_PARTY_NOTICES.md` with NCSA MIT notice;
-      installed to the package licence dir.
+- [x] **Validation** — local JWKS signature check (`iss`/`aud`/`azp`/time
+      claims), `auth_time` freshness, `amr` MFA policy (`policy.require_mfa`),
+      `allowed_groups` / `groups_claim`, pre-flight access control (name and
+      `allowed_domains` before any network call), fail-closed on every path.
+      _Not done: UserInfo cross-check (the JWKS check already binds the token)._
+- [x] **Claim mapping** — `claim_field` / `claim_regex` / links;
+      `pam_set_item(PAM_USER)` remap; a typed e-mail must match the signed-in
+      account; claim-rule mapping never reaches UIDs below 1000 (links can).
+- [x] **Terminal fallback** — plain text URL, code and terminal QR for
+      `sshd`/`login`.
+- [x] **Audit** — `pam_syslog` (`authpriv`) events with usernames and reason
+      codes only. _`debug` adds IdP error detail; a separate `verbose` level
+      is not planned._
+- [ ] **Tests** — flow tests with a scripted IdP and conversation
+      (`pam-metis/src/flow/tests.rs`), `pam_wrapper` ABI tests, config fuzz
+      target `pam_metis_config`. _Still to do: `pamtester` PAM-stack tests in
+      the Ubuntu 26.04 + Arch CI containers, a mock IdP over TLS, and the
+      upstream test matrix once G0's read-through is done._
+- [ ] **Attribution** — `pam-metis/THIRD_PARTY_NOTICES.md` with the NCSA MIT
+      notice (landed); installing it to the package licence dir is still to do.
+- [ ] **Not in this slice** — method picker / `PAM_IGNORE` fallthrough,
+      provisioning, offline PIN, rate limiter, session-phase keyring hand-off
+      (G4/G5; `acct_mgmt` and the session hooks return `PAM_IGNORE`).
 
 ### G4. IdP sign-in UX
 

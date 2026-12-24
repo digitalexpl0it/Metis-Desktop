@@ -150,6 +150,7 @@ jobs:
           test -x /usr/bin/metis-compositor
           test -x /usr/libexec/metis-polkit-agent
           grep -q system-auth /etc/pam.d/metis
+          test -f /usr/lib/security/pam_metis.so
 
       - uses: actions/upload-artifact@v4
         with:

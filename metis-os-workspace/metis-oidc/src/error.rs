@@ -18,6 +18,8 @@ pub enum OidcError {
     Provider { code: String, description: String },
     #[error("ID token rejected: {0}")]
     Token(String),
+    #[error("not authorized: {0}")]
+    NotAuthorized(String),
     #[error(transparent)]
     Mapping(#[from] MappingError),
     #[error("configuration error: {0}")]
