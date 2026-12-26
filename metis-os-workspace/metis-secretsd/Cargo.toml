@@ -6,15 +6,24 @@ rust-version.workspace = true
 license.workspace = true
 description = "Metis-owned freedesktop Secret Service provider (org.freedesktop.secrets)"
 
+[lib]
+name = "metis_secretsd"
+path = "src/lib.rs"
+
 [[bin]]
 name = "metis-secretsd"
 path = "src/main.rs"
+
+[[bin]]
+name = "metis-secrets-login"
+path = "src/bin/login.rs"
 
 [dependencies]
 argon2 = "0.6"
 chacha20poly1305 = "0.11"
 directories = "6"
 getrandom = "0.4"
+libc = "0.2"
 metis-auth = { workspace = true }
 serde = { workspace = true }
 serde_bytes = "0.11"

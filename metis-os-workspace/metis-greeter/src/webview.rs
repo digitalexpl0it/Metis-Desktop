@@ -454,7 +454,9 @@ mod imp {
             let on_event = on_event.clone();
             let ready = Cell::new(false);
             view.connect_load_changed(move |_, event| {
-                if event == LoadEvent::Finished && !ready.replace(true) {
+                if matches!(event, LoadEvent::Committed | LoadEvent::Finished)
+                    && !ready.replace(true)
+                {
                     on_event(WebEvent::Ready);
                 }
             });

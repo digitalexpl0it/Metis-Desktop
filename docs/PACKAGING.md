@@ -252,7 +252,7 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 
 | Path | Role |
 |------|------|
-| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,ssh-askpass,authctl}` | Binaries |
+| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,secrets-login,ssh-askpass,authctl}` | Binaries |
 | `/usr/bin/metis-session` | Greeter session launcher |
 | `/usr/share/metis/dbus-1/services/org.freedesktop.secrets.service` | Activates `metis-secretsd` (Metis-scoped; not `/usr/share/dbus-1/services/`, which gnome-keyring owns) |
 | `/usr/share/wayland-sessions/metis.desktop` | Session entry |
@@ -260,10 +260,11 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 | `/usr/share/applications/metis-*.desktop` + icons | Settings / Viewer |
 | `/usr/share/metis/{wallpapers,widgets,locale}` | Assets / i18n |
 | `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) and `metis-authctl` (`org.metis.auth.configure`, `.rollback`, `.list-links`, `.manage-links`, `.login-screen`, `.greeter-background`; admin auth, no `auth_admin_keep` on writes). Self-link: `.my-link` (active session), `.link-self` / `.unlink-self` (`auth_self`) |
+| `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` | Lets the greetd login-screen user (`_greetd` / `greeter`) join Wi-Fi or Ethernet and save NetworkManager system connections |
 | `/usr/bin/metis-polkit-agent` / `/usr/libexec/metis-polkit-agent` | Metis PolicyKit auth agent (session password dialogs) |
 | `/etc/pam.d/metis` | Lock-screen / Metis Remote PAM (`pam-metis` on Ubuntu, `pam-metis.arch` on Arch; NixOS generates it) |
 | `<libdir>/security/pam_metis.so` | Okta / OIDC sign-in PAM module (`pam-metis` crate): `usr/lib/x86_64-linux-gnu/security/` on Ubuntu, `usr/lib/security/` on Arch and Nix. Built by `cargo build --release -p pam-metis` (a `cdylib`, so `stage-fhs.sh` takes it from `release/libpam_metis.so`, or `PAM_METIS_SO`). Needs `ca-certificates` at runtime (system trust store). |
-| `/etc/pam.d/metis-greeter` | PAM service of the Metis login screen (local passwords as shipped; rewritten by Settings → Sign-in & Identity / `metis-authctl set-mode`, backups in `/var/lib/metis/auth/backups/`). Unlocks an existing GNOME login keyring at sign-in. Conffile / `backup=` |
+| `/etc/pam.d/metis-greeter` | PAM service of the Metis login screen (local passwords as shipped; rewritten by Settings → Sign-in & Identity / `metis-authctl set-mode`, backups in `/var/lib/metis/auth/backups/`). Writes a login ticket so `metis-secretsd` unlocks at sign-in, including after Okta (`session pam_metis`). Conffile / `backup=` |
 | `/etc/metis/greeter.json` | Login-screen session, theme, IdP web view, and background. Written by `metis-authctl greeter-background` / Settings → Background. Picture copies live in `/var/lib/metis/greeter` (`0755` dir, `0644` files). `/var/lib/metis` is `0755` so the greeter can read them; `/var/lib/metis/auth` stays `0700`. |
 | `/usr/share/metis/pam.d/metis-okta` | Example stack for `pam_metis` (`required`, flavour-specific). **Not** copied to `/etc/pam.d`; an administrator opts in (`docs/OKTA_SETUP.md` § 7). Nothing in `/etc/pam.d` references `pam_metis` by default. |
 

@@ -1,7 +1,9 @@
 //! Encrypted on-disk vault under `$XDG_DATA_HOME/metis/secrets/`.
 //!
-//! At rest the DEK is wrapped with Argon2id(login password) in `vault.wrap`.
-//! Legacy plaintext `vault.key` is migrated on first successful PAM unlock.
+//! At rest the legacy DEK is wrapped with Argon2id(login password) in
+//! `vault.wrap`. The greetd session vault uses `vault.login.bin`, unlocked by
+//! a machine-wrapped DEK from the login ticket. Legacy plaintext `vault.key`
+//! is migrated on first successful PAM unlock.
 
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +21,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 const KEY_FILE: &str = "vault.key";
 const WRAP_FILE: &str = "vault.wrap";
 const DATA_FILE: &str = "vault.bin";
+const LOGIN_DATA_FILE: &str = "vault.login.bin";
 const MAGIC: &[u8; 4] = b"MSK1";
 const WRAP_MAGIC: &[u8; 4] = b"MSW1";
 const SALT_LEN: usize = 16;
@@ -62,6 +65,7 @@ struct MasterKey([u8; 32]);
 
 pub struct Vault {
     dir: PathBuf,
+    data_file: &'static str,
     /// `None` while locked — DEK must not sit on disk unwrapped.
     key: Option<MasterKey>,
     items: HashMap<String, StoredItem>,
@@ -81,6 +85,33 @@ impl Vault {
         let now = unix_now();
         Ok(Self {
             dir,
+            data_file: DATA_FILE,
+            key: None,
+            items: HashMap::new(),
+            collection_created: now,
+            collection_modified: now,
+        })
+    }
+
+    /// Session vault unlocked by the login ticket (`vault.login.bin`).
+    pub fn open_login_default() -> Result<Self, VaultError> {
+        let mut vault = Self::open_default()?;
+        vault.data_file = LOGIN_DATA_FILE;
+        Ok(vault)
+    }
+
+    /// Open an existing vault directory without creating files (root helper).
+    pub fn open_in(dir: PathBuf) -> Result<Self, VaultError> {
+        if !dir.is_dir() {
+            return Err(VaultError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "secrets directory is missing",
+            )));
+        }
+        let now = unix_now();
+        Ok(Self {
+            dir,
+            data_file: DATA_FILE,
             key: None,
             items: HashMap::new(),
             collection_created: now,
@@ -110,6 +141,80 @@ impl Vault {
         self.unlock_crypto(password)
     }
 
+    /// Unlock after a successful login. Skips PAM: greetd already authenticated.
+    pub fn unlock_with_login_password(&mut self, password: &str) -> Result<(), VaultError> {
+        if password.is_empty() {
+            return Err(VaultError::AuthFailed);
+        }
+        self.unlock_crypto(password)
+    }
+
+    /// Unlock or create the login vault with a session DEK from the login ticket.
+    pub fn unlock_with_dek(&mut self, dek: [u8; 32]) -> Result<(), VaultError> {
+        if self.key.is_some() {
+            return Ok(());
+        }
+        let key = MasterKey(dek);
+        let data_path = self.dir.join(self.data_file);
+        let (items, created, modified) = if data_path.exists() {
+            let file = decrypt_file(&data_path, &key)?;
+            let now = unix_now();
+            let modified = file.items.iter().map(|i| i.modified).max().unwrap_or(now);
+            let created = file.items.iter().map(|i| i.created).min().unwrap_or(now);
+            let map = file.items.into_iter().map(|i| (i.id.clone(), i)).collect();
+            (map, created, modified)
+        } else {
+            let now = unix_now();
+            (HashMap::new(), now, now)
+        };
+        self.key = Some(key);
+        self.items = items;
+        self.collection_created = created;
+        self.collection_modified = modified;
+        self.persist()
+    }
+
+    /// Copy of the unlocked DEK, for the root login helper to machine-wrap.
+    pub fn dek_bytes(&self) -> Option<[u8; 32]> {
+        self.key.as_ref().map(|k| k.0)
+    }
+
+    /// Merge items from a password-wrapped vault into this unlocked vault.
+    /// Existing attributes win so a later import does not clobber newer secrets.
+    pub fn merge_from(&mut self, other: &Vault) -> Result<usize, VaultError> {
+        self.require_unlocked()?;
+        other.require_unlocked()?;
+        let mut added = 0;
+        for item in other.items.values() {
+            if self
+                .search(&item.attributes)
+                .iter()
+                .any(|existing| existing.attributes == item.attributes)
+            {
+                continue;
+            }
+            let id = if self.items.contains_key(&item.id) {
+                format!("m-{}", item.id)
+            } else {
+                item.id.clone()
+            };
+            self.upsert(
+                id,
+                item.label.clone(),
+                item.attributes.clone(),
+                item.secret.clone(),
+                item.content_type.clone(),
+                false,
+            )?;
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    pub fn secrets_dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn unlock_crypto(&mut self, password: &str) -> Result<(), VaultError> {
         if self.key.is_some() {
             return Ok(());
@@ -117,7 +222,7 @@ impl Vault {
 
         let wrap_path = self.dir.join(WRAP_FILE);
         let key_path = self.dir.join(KEY_FILE);
-        let data_path = self.dir.join(DATA_FILE);
+        let data_path = self.dir.join(self.data_file);
 
         let key = if wrap_path.is_file() {
             unwrap_dek(&wrap_path, password)?
@@ -201,7 +306,7 @@ impl Vault {
         } else {
             let opened = unwrap_dek(&wrap_path, old_password)?;
             // Load items under the recovered DEK, then rewrap.
-            let data_path = self.dir.join(DATA_FILE);
+            let data_path = self.dir.join(self.data_file);
             let (items, created, modified) = if data_path.exists() {
                 let file = decrypt_file(&data_path, &opened)?;
                 let now = unix_now();
@@ -381,7 +486,7 @@ impl Vault {
             items: self.items.values().cloned().collect(),
         };
         let plain = serde_json::to_vec(&file)?;
-        encrypt_file(&self.dir.join(DATA_FILE), key, &plain)
+        encrypt_file(&self.dir.join(self.data_file), key, &plain)
     }
 }
 
@@ -568,6 +673,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let mut vault = Vault {
             dir: dir.clone(),
+            data_file: DATA_FILE,
             key: None,
             items: HashMap::new(),
             collection_created: unix_now(),
@@ -590,6 +696,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let mut vault = Vault {
             dir: dir.clone(),
+            data_file: DATA_FILE,
             key: None,
             items: HashMap::new(),
             collection_created: unix_now(),

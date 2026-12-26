@@ -417,6 +417,10 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
         echo "Installing Polkit policy …"
         $SUDO install -Dm644 "$POLICY_SRC" /usr/share/polkit-1/actions/org.metis.policy
     fi
+    GREETER_RULES="$WORKSPACE/packaging/polkit/49-metis-greeter.rules"
+    if [[ -f "$GREETER_RULES" ]]; then
+        $SUDO install -Dm644 "$GREETER_RULES" /usr/share/polkit-1/rules.d/49-metis-greeter.rules
+    fi
     if [[ -x "$REL/metis-viewer" ]]; then
         $SUDO install -Dm755 "$REL/metis-viewer" "$BIN_DST/metis-viewer"
     fi
@@ -428,6 +432,9 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
     fi
     if [[ -x "$REL/metis-ssh-askpass" ]]; then
         $SUDO install -Dm755 "$REL/metis-ssh-askpass" "$BIN_DST/metis-ssh-askpass"
+    fi
+    if [[ -x "$REL/metis-secrets-login" ]]; then
+        $SUDO install -Dm755 "$REL/metis-secrets-login" "$BIN_DST/metis-secrets-login"
     fi
     if [[ -x "$REL/metis-secretsd" ]]; then
         $SUDO install -Dm755 "$REL/metis-secretsd" "$BIN_DST/metis-secretsd"
@@ -825,12 +832,16 @@ metis_start_indexd() {
     fi
 }
 
-# Prefer Metis-owned metis-secretsd; leave third-party owners alone; DE-agnostic
-# fallbacks; gnome-keyring last. See docs/decisions/secret-service-provider.md
+# Prefer Metis-owned metis-secretsd. Replace gnome-keyring in a Metis session.
+# Leave KeePassXC / KWallet alone. See docs/decisions/secret-service-provider.md
 metis_start_secret_service() {
-    if metis_secrets_bus_owned; then
+    if metis_secrets_bus_owned \
+        && ! busctl --user status org.freedesktop.secrets 2>/dev/null | grep -q gnome-keyring; then
         log "Keyring: org.freedesktop.secrets already owned — leaving third-party provider"
         return 0
+    fi
+    if metis_secrets_bus_owned; then
+        log "Keyring: replacing gnome-keyring with metis-secretsd"
     fi
     local secretsd=""
     if command -v metis-secretsd >/dev/null 2>&1; then
@@ -850,9 +861,18 @@ metis_start_secret_service() {
     fi
     if [[ -n "$secretsd" ]]; then
         "$secretsd" >/dev/null 2>&1 &
-        sleep 0.15
+        local waited=0
+        while [[ "$waited" -lt 30 ]]; do
+            sleep 0.1
+            waited=$((waited + 1))
+            if metis_secrets_bus_owned \
+                && ! busctl --user status org.freedesktop.secrets 2>/dev/null | grep -q gnome-keyring; then
+                log "Keyring: started metis-secretsd ($secretsd)"
+                return 0
+            fi
+        done
         if metis_secrets_bus_owned; then
-            log "Keyring: started metis-secretsd ($secretsd)"
+            log "Keyring: metis-secretsd did not replace gnome-keyring — leaving it"
             return 0
         fi
         log "Keyring: WARNING metis-secretsd did not claim the bus — trying fallbacks"

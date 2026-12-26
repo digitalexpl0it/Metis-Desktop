@@ -24,8 +24,10 @@ const PAM_AUTHINFO_UNAVAIL: c_int = 9;
 const PAM_IGNORE: c_int = 25;
 
 const PAM_USER: c_int = 2;
+const PAM_AUTHTOK: c_int = 6;
 const PAM_CONV: c_int = 5;
 
+const PAM_PROMPT_ECHO_OFF: c_int = 1;
 const PAM_PROMPT_ECHO_ON: c_int = 2;
 const PAM_ERROR_MSG: c_int = 3;
 const PAM_TEXT_INFO: c_int = 4;
@@ -133,12 +135,20 @@ pub unsafe extern "C" fn pam_sm_acct_mgmt(
 /// Called by libpam; arguments are not dereferenced.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pam_sm_open_session(
-    _pamh: *mut PamHandle,
+    pamh: *mut PamHandle,
     _flags: c_int,
-    _argc: c_int,
-    _argv: *const *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
 ) -> c_int {
-    guarded(|| PAM_IGNORE)
+    guarded(|| {
+        if pamh.is_null() {
+            return PAM_SYSTEM_ERR;
+        }
+        // SAFETY: forwarded from this function's contract.
+        let raw_args = unsafe { collect_args(argc, argv) };
+        open_session(pamh, &raw_args);
+        PAM_SUCCESS
+    })
 }
 
 /// # Safety
@@ -214,6 +224,48 @@ fn authenticate(pamh: *mut PamHandle, raw_args: &[String]) -> c_int {
         Verdict::Unavailable => PAM_AUTHINFO_UNAVAIL,
         Verdict::UseLocal => PAM_IGNORE,
         Verdict::Failed => PAM_AUTH_ERR,
+    }
+}
+
+fn open_session(pamh: *mut PamHandle, raw_args: &[String]) {
+    let audit = PamAudit { pamh };
+    let (args, _) = match ModuleArgs::parse(raw_args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            audit.log(Level::Error, &format!("bad module argument: {err}"));
+            return;
+        }
+    };
+    // SAFETY: geteuid has no preconditions.
+    let file_owner = unsafe { libc::geteuid() };
+    let mut host = PamHost { pamh };
+    let Some(user) = host.user() else {
+        return;
+    };
+    let authtok = get_authtok(pamh);
+    crate::keyring::open_session(
+        &args.links,
+        file_owner,
+        &user,
+        authtok.as_ref().map(|s| s.as_str()),
+        &crate::keyring::UnixChkpwd,
+    );
+    let _ = audit;
+}
+
+fn get_authtok(pamh: *mut PamHandle) -> Option<Zeroizing<String>> {
+    let mut item: *const c_void = std::ptr::null();
+    // SAFETY: valid handle; `item` receives a libpam-owned pointer.
+    let rc = unsafe { pam_get_item(pamh, PAM_AUTHTOK, &mut item) };
+    if rc != PAM_SUCCESS || item.is_null() {
+        return None;
+    }
+    // SAFETY: PAM_AUTHTOK is a NUL-terminated string owned by libpam.
+    let text = unsafe { CStr::from_ptr(item.cast()) }.to_str().ok()?;
+    if text.is_empty() {
+        None
+    } else {
+        Some(Zeroizing::new(text.to_string()))
     }
 }
 
@@ -342,7 +394,7 @@ impl PamConversation {
         if rc != PAM_SUCCESS {
             return Err(ConvError);
         }
-        if style == PAM_PROMPT_ECHO_ON {
+        if style == PAM_PROMPT_ECHO_ON || style == PAM_PROMPT_ECHO_OFF {
             answer.map(Some).ok_or(ConvError)
         } else {
             Ok(None)

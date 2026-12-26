@@ -224,8 +224,16 @@ Other requirements:
   large text, on-screen keyboard toggle.
 - Power menu: suspend / reboot / power off via logind (greetd's greeter user
   needs the polkit rule shipped by the package).
-- Network: Wi-Fi picker (NetworkManager D-Bus) and a clear **Offline** state
-  that hides IdP methods without a cached login.
+- Network: top-right Wi-Fi / Ethernet menu (`nmcli`) and a Bluetooth menu
+  (`bluetoothctl`) with power, restart, and reconnect of paired devices.
+  The Network menu labels the connected SSID; one click on another SSID
+  asks for its password. Bluetooth queries do not use `bluetoothctl
+  --timeout`, which waits out the timer even for `show`. `_greetd` /
+  `greeter` get a polkit rule for NetworkManager system connections
+  (`49-metis-greeter.rules`). Offline IdP methods stay visible until a
+  cached login exists.
+- Pointer clicks reach **Sign in** / **Sign in with Okta**; the Okta page
+  loading spinner does not take those clicks.
 - Multi-monitor: card on the primary output, wallpaper on all.
 
 ### Web view hardening (WebKitGTK 6, `webkit6` crate)
@@ -336,7 +344,7 @@ with a scripted IdP and no libpam; `ffi.rs` is the only file with `unsafe`.
 |---|---|
 | Module arguments | `ui=metis` (rich `METIS-AUTH/1` prompts; default is plain PAM text), `config=PATH` (`/etc/metis/auth.json`), `links=PATH` (`/var/lib/metis/auth/users.json`), `idp=NAME` (`okta`), `debug`. Paths must be absolute. A bad value is `PAM_AUTHINFO_UNAVAIL`; unknown arguments are logged and ignored. |
 | Files | `auth.json` and `users.json` must be regular files (no final symlink), owned by root (by the caller when not root: development and tests), not writable by group or others, at most 1 MiB. The config holds no secret, so world-readable (0644) is fine; use 0640 or 0600 if you prefer. Checked on the opened descriptor. A missing `users.json` is an empty table; an insecure or malformed one fails closed. |
-| Return codes | Unusable config or links, bad arguments: `PAM_AUTHINFO_UNAVAIL`, silently, so a stack with a fallback keeps working. Every other failure, including an unknown user: `PAM_AUTH_ERR`. A panic: `PAM_SYSTEM_ERR`. `setcred` is `PAM_SUCCESS`; `acct_mgmt` and the session hooks are `PAM_IGNORE` (provisioning and keyring hand-off are G5). |
+| Return codes | Unusable config or links, bad arguments: `PAM_AUTHINFO_UNAVAIL`, silently, so a stack with a fallback keeps working. Every other failure, including an unknown user: `PAM_AUTH_ERR`. A panic: `PAM_SYSTEM_ERR`. `setcred` is `PAM_SUCCESS`; `acct_mgmt` and `close_session` are `PAM_IGNORE`. `open_session` writes a login ticket so `metis-secretsd` unlocks with no extra password prompt (see § Metis keyring after sign-in). |
 | Pre-flight | Before any network call the typed name must be a valid local account (unknown names get a 2 s delay and the generic "Sign-in failed.", the same message a rejected sign-in gets) or an e-mail in `allowed_domains`. |
 | Policy | Signature, `iss`, `aud`, `azp`, freshness (`require_fresh_auth`), MFA (`policy.require_mfa` or the IdP's `require_mfa`), and `allowed_groups` against `groups_claim` (default `groups`; Okta needs the `groups` scope and a groups claim on the authorization server, see `docs/OKTA_SETUP.md`). |
 | Mapping | A link in `users.json` beats the claim rule. A typed local name becomes `expect_user`; a typed e-mail must equal the signed-in account's e-mail and sets `PAM_USER` to the mapped account. Claim-rule mapping never reaches accounts below UID 1000 (root, system users): those need an explicit link. The mapped account must exist locally. |
@@ -426,14 +434,24 @@ auth  requisite                                                      pam_deny.so
 auth  required                                                       pam_permit.so
 account  required   pam_metis.so
 account  include    common-account
-session  optional   pam_metis.so          # provisioning, offline cache refresh
 session  include    common-session
--session optional   pam_gnome_keyring.so auto_start
+-session optional   pam_metis.so ui=metis
 ```
 
-The landed stacks also carry `-auth optional pam_gnome_keyring.so` after the
-password check, so a greetd login unlocks an existing GNOME login keyring the
-way GDM did. Without that, Chrome cannot decrypt saved site logins.
+### Metis keyring after sign-in
+
+A Metis session uses `metis-secretsd`, not gnome-keyring. After password or
+Okta sign-in, `session optional pam_metis.so` runs `metis-secrets-login`.
+The helper writes a one-shot ticket under `$XDG_RUNTIME_DIR/metis/session-unlock`.
+`metis-secretsd` unlocks with a machine-wrapped DEK in
+`/var/lib/metis/auth/vault-dek/<user>`. There is no extra password field at
+login or after login.
+
+A password login also wraps that password under
+`/var/lib/metis/auth/login-wrap.key` so a later IdP login can merge the old
+password-wrapped vault. Existing GNOME login-keyring items are copied into
+the Metis vault while that collection is unlocked. Disk encryption is what
+keeps a stolen disk from opening the wrap.
 
 The exact jump offsets are generated per flavour by `stage-fhs.sh`
 (`PAM_FLAVOR=debian|arch|none`) and covered by a PAM-stack test using
@@ -566,19 +584,11 @@ config management use the same code path:
 
 ## Secrets vault for passwordless users
 
-`metis-secretsd` wraps the vault DEK with Argon2id(login password). IdP users
-may never type a local password, so:
-
-1. **v1:** the vault is wrapped with the **offline PIN** (same verifier flow);
-   `pam_metis` session phase hands the PIN to `metis-secretsd` over the user's
-   private socket (`$XDG_RUNTIME_DIR/metis/secrets-unlock.sock`, peer-cred
-   checked, one-shot, zeroised) so the "Unlock Metis keyring" prompt
-   disappears at login. Local-password users get the same auto-unlock using
-   their password.
-2. **Later:** TPM2-sealed DEK (bound to PCRs + user) as an alternative wrap.
-
-This also delivers the long-requested **keyring auto-unlock** for normal
-local logins, independent of IdPs.
+The greetd session vault is unlocked by a machine-wrapped DEK, so password
+and Okta logins both open it with no extra prompt. See
+[`secret-service-provider.md`](secret-service-provider.md). Offline PIN
+unlock, if added later, can hand the same ticket path a PIN-derived wrap.
+TPM2-sealed DEK (bound to PCRs + user) remains a later alternative wrap.
 
 ## Lock screen, Metis Remote and secretsd parity
 

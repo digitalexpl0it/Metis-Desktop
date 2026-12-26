@@ -10,6 +10,7 @@
 mod auth;
 mod backend;
 mod config;
+mod status;
 mod theme;
 mod ui;
 mod users;

@@ -221,8 +221,9 @@ metis_ime_env
 
 # --- secret service / keyring ----------------------------------------------
 # Metis owns the default provider (`metis-secretsd` → org.freedesktop.secrets).
-# If another provider already owns the bus, leave it alone. Fallbacks are
-# DE-agnostic first; gnome-keyring is last resort only.
+# gnome-keyring is replaced after its items are imported. Other providers
+# (KeePassXC, KWallet, …) are left alone. Fallbacks are DE-agnostic first;
+# gnome-keyring is last resort only.
 # See docs/decisions/secret-service-provider.md
 ks_log() { echo "metis-session: keyring: $*" >&2; }
 
@@ -244,36 +245,37 @@ metis_secrets_bus_owned() {
     return 1
 }
 
-# GDM unlocks ~/.local/share/keyrings/login.keyring before the session.
-# greetd did not, and an empty metis-secretsd then hid Chrome's OSCrypt key.
-metis_existing_gnome_keyring() {
-    local dir="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
-    [[ -f "$dir/login.keyring" || -f "$dir/user.keystore" ]]
-}
-
-metis_start_gnome_keyring() {
-    command -v gnome-keyring-daemon >/dev/null 2>&1 || return 1
-    # secrets only: metis-session starts its own ssh-agent below.
-    eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)"
-    sleep 0.15
-    metis_secrets_bus_owned
+metis_secrets_owner_is_gnome() {
+    if command -v busctl >/dev/null 2>&1 \
+        && busctl --user status org.freedesktop.secrets 2>/dev/null | grep -q gnome-keyring; then
+        return 0
+    fi
+    return 1
 }
 
 metis_start_secret_service() {
-    if metis_secrets_bus_owned; then
+    if metis_secrets_bus_owned && ! metis_secrets_owner_is_gnome; then
         ks_log "org.freedesktop.secrets already owned — leaving third-party provider"
         return 0
     fi
-    if metis_existing_gnome_keyring && metis_start_gnome_keyring; then
-        ks_log "started gnome-keyring-daemon for the existing login keyring"
-        return 0
+    if metis_secrets_owner_is_gnome; then
+        ks_log "replacing gnome-keyring with metis-secretsd"
     fi
     if command -v metis-secretsd >/dev/null 2>&1; then
         metis-secretsd >/dev/null 2>&1 &
         # Brief wait so the name is claimed before clients start.
-        sleep 0.15
-        if metis_secrets_bus_owned; then
-            ks_log "started metis-secretsd"
+        # Importing an existing GNOME keyring can take longer than a cold start.
+        local waited=0
+        while [[ "$waited" -lt 30 ]]; do
+            sleep 0.1
+            waited=$((waited + 1))
+            if metis_secrets_bus_owned && ! metis_secrets_owner_is_gnome; then
+                ks_log "started metis-secretsd"
+                return 0
+            fi
+        done
+        if metis_secrets_owner_is_gnome; then
+            ks_log "WARNING: metis-secretsd did not replace gnome-keyring — leaving it"
             return 0
         fi
         ks_log "WARNING: metis-secretsd did not claim the bus — trying fallbacks"

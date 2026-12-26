@@ -3075,6 +3075,10 @@ Opened **2026-12-23**. Full design: ADR
       _`cage` config example: `assets/greetd/config.toml.example`; VM steps in
       `docs/ARCH.md` § Greeter (preview)._
 - [ ] **Network UI** — Wi-Fi picker + Offline state.
+      _Landed: login-screen Network menu (`nmcli`) for Wi-Fi and Ethernet,
+      with the connected SSID labeled, Bluetooth menu with restart /
+      reconnect, and polkit rule `49-metis-greeter.rules`. Still to do:
+      hide IdP methods when offline with no cached login._
 - [ ] **Packaging** — separate `metis-greeter` package (deb/Arch/Nix):
       `/etc/greetd/config.toml` example, `/etc/pam.d/metis-greeter`
       (`stage-fhs.sh` `PAM_FLAVOR`), `greeter` user + polkit power rule;
@@ -3129,9 +3133,11 @@ Opened **2026-12-23**. Full design: ADR
       both `local` and the IdP, `pam_metis` asks `select_method` (text prompt
       without `ui=metis`); local returns `PAM_IGNORE` for the
       `[success=done ignore=ignore authinfo_unavail=ignore default=die]` stack.
-- [ ] **Not in this slice** — provisioning, offline PIN, rate limiter,
-      session-phase keyring hand-off (G5; `acct_mgmt` and the session hooks
-      return `PAM_IGNORE`).
+- [x] **Metis keyring after Okta** — `session pam_metis` writes a login
+      ticket; `metis-secretsd` unlocks with a machine-wrapped DEK. GNOME
+      login-keyring items are imported. No extra password prompt.
+- [ ] **Not in this slice** — provisioning, offline PIN, rate limiter.
+      `acct_mgmt` and `close_session` still return `PAM_IGNORE`.
 
 ### G4. IdP sign-in UX
 
@@ -3155,9 +3161,9 @@ Opened **2026-12-23**. Full design: ADR
       `/var/lib/metis/login-screen.json`, polkit `org.metis.auth.login-screen`).
       First real-hardware boot crash-looped: cage 0.2.1 aborted because the
       greeter requested fullscreen before map. Fixed by fullscreening on map.
-      greetd login also hid the GNOME login keyring behind an empty Metis
-      vault, so Chrome lost saved logins; the greeter PAM stack now unlocks
-      that keyring and the session keeps it. The greeter also draws a 24 px
+      greetd login also hid saved Chrome items; Metis now imports the GNOME
+      login keyring into `metis-secretsd` and unlocks that vault at sign-in.
+      The greeter also draws a 24 px
       Adwaita cursor (GTK 4.22's builtin fallback was oversized on cage 0.2.1,
       which lacks cursor-shape), keeps circular power-button hover, and sends
       cage logs to the
@@ -3210,9 +3216,10 @@ Opened **2026-12-23**. Full design: ADR
       `sub` binding to `users.json`; Unlink; `allow_self_link` policy. Never a
       typed email (ADR § Self-link).
 - [ ] **Offline PIN** — Argon2id verifier, `offline.max_days`, lockout/backoff.
-- [ ] **Keyring auto-unlock** — `pam_metis` session phase hands password/PIN to
-      `metis-secretsd` over a peer-cred-checked one-shot socket; no more
-      "Unlock Metis keyring" prompt after login (local users too). Update
+- [x] **Keyring auto-unlock** — `pam_metis` session phase runs
+      `metis-secrets-login`, which writes a one-shot ticket;
+      `metis-secretsd` unlocks with a machine-wrapped DEK. Password and Okta
+      logins need no extra password prompt. See
       `docs/decisions/secret-service-provider.md`.
 - [ ] **Settings → Work or school account** — add/remove IdP, Test sign-in,
       methods, branding, offline policy, IdP user list; read-only when

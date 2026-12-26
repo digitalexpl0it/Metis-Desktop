@@ -1,0 +1,16 @@
+// Allow the greetd login-screen user to join Wi-Fi / Ethernet and keep
+// NetworkManager system connections, matching GDM's gdm rule. Bluetooth
+// power uses BlueZ D-Bus / bluetoothctl and does not need this rule.
+polkit.addRule(function(action, subject) {
+    if (subject.user != "_greetd" && subject.user != "greeter")
+        return undefined;
+    if (!subject.local || !subject.active)
+        return undefined;
+    if (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+        action.id == "org.freedesktop.NetworkManager.network-control" ||
+        action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+        action.id == "org.freedesktop.NetworkManager.enable-disable-wifi") {
+        return polkit.Result.YES;
+    }
+    return undefined;
+});

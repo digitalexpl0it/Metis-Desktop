@@ -1216,6 +1216,11 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   pointer is the normal 24 px Adwaita
   cursor, including while the user list is open and over the Okta page.
   The page's own cursor is hidden so only that pointer is shown.
+  **Sign in** and **Sign in with Okta** accept a mouse click or Enter.
+  Top-right **Network** and **Bluetooth** menus join Wi-Fi or Ethernet and
+  turn Bluetooth off and on. The Network menu shows **Connected to** the
+  current Wi-Fi name; click another name once to enter its password. If a
+  Bluetooth mouse is missing at boot, use **Restart Bluetooth**.
   After a successful sign-in
   the login screen fades to black and the desktop starts. On
   NixOS the mode
@@ -1243,11 +1248,12 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   M365 refresh tokens** are stored in the freedesktop Secret Service via
   `metis-secrets` / oo7 (Metis’s `metis-secretsd` provider by default), not in
   the JSON file. Removing an account also deletes its keyring entries. After
-  login, unlock the Metis vault with your account password when prompted (PAM);
-  secrets stay unavailable until unlock. Chrome saved passwords and encrypted
-  bookmarks stay in the GNOME login keyring if that is where they were stored
-  before Metis; the Metis login screen unlocks that keyring when you sign in. Stock libsecret/`oo7` Unlock uses a
-  Secret Service **Prompt** (shell shows the same dialog). Changing your login
+  a greetd sign-in (password or Okta), Metis unlocks its keyring with no extra
+  password prompt. Chrome saved passwords and encrypted bookmarks that lived
+  in a GNOME login keyring are copied into the Metis vault. Nested sessions
+  started without the login screen may still ask for the account password.
+  Stock libsecret/`oo7` Unlock uses a Secret Service **Prompt** (shell shows
+  the same dialog). Changing your login
   password in **Users** re-wraps the vault (enter the previous password so
   CalDAV/Viewer secrets keep working). **SSH keys:** Settings → Users → **SSH
   keys** stores OpenSSH private keys in the vault; `metis-session` starts

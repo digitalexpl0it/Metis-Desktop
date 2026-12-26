@@ -9,6 +9,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- **Login screen Network and Bluetooth menus.** The greeter has top-right
+  controls to join Wi-Fi or Ethernet and to turn Bluetooth off and on or
+  restart it, so a mouse that did not appear at boot can reconnect before
+  sign-in. The Network menu shows the connected Wi-Fi name, and one click
+  on another network opens the password box. Packages and
+  `run-metis.sh --install-session` install
+  `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` so the greetd user
+  can save a new NetworkManager connection.
 - **Settings → Background → Login screen.** Choose the greetd login-screen
   background the same way as the lock screen: Metis default, a snapshot of
   the desktop background, a picture, a solid colour, or a gradient. Apply
@@ -105,8 +113,26 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   local account, provider identity, and whether the login screen can use
   that account. Unlink sits on the account row.
 
+### Changed
+
+- **Metis sessions use the Metis keyring.** `metis-secretsd` owns
+  `org.freedesktop.secrets`. Existing GNOME login-keyring items are copied
+  into the Metis vault. Password and Okta sign-in unlock that vault with no
+  extra password prompt at login or after login. Re-apply sign-in and
+  reinstall the session after updating, then sign out and back in.
+
 ### Fixed
 
+- **Login screen Bluetooth and Wi-Fi menus.** The Bluetooth switch now
+  shows the adapter’s real power state, the menus stay compact, and the
+  Wi-Fi list no longer jumps when a network is clicked.
+- **Login screen Sign in with Okta ignored mouse clicks.** The button now
+  receives the click even when the pointer lands on its label, and the
+  Okta page spinner no longer sits over Sign in. Enter still submits.
+- **Chrome asked to unlock the login keyring after Okta sign-in.** Okta never
+  collects the local password. Metis now unlocks its own keyring from the
+  login ticket, including after Okta, and imports previously saved GNOME
+  items so Chrome can read them.
 - **Login screen pointer over the Okta page.** The page cursor is hidden so
   only the 24 px login pointer is drawn. A second, larger faint cursor no
   longer sits under it or flickers.
@@ -154,10 +180,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   greeter.
 - **Chrome lost saved logins and bookmarks after a Metis login-screen
   sign-in.** greetd did not unlock the GNOME login keyring, and the session
-  started an empty Metis vault in its place, so Chrome could not read the key
-  that encrypts those items. The greeter PAM stack now unlocks an existing
-  GNOME keyring, and the session keeps that keyring instead of replacing it.
-  Re-apply sign-in and reinstall the session after updating.
+  started an empty Metis vault in its place. Metis now imports those items
+  into `metis-secretsd` and unlocks that vault at sign-in.
 - **Metis login screen crash-looped on cage 0.2.1.** The greeter asked for
   fullscreen before its Wayland surface was mapped; Ubuntu 26.04's cage
   aborted (`surface->initialized`) and greetd restarted until the start

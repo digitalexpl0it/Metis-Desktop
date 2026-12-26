@@ -21,25 +21,30 @@ implements `org.freedesktop.secrets` on the user bus.
 - **Contract:** freedesktop Secret Service API. Apps (including Metis via
   `metis-secrets` / `oo7`, and third-party libsecret clients) talk D-Bus — not a
   Metis-private store.
-- **Default:** session start launches `metis-secretsd` when the bus name is free
-  and the user has no existing GNOME login keyring.
-- **Compatible:** if another provider already owns `org.freedesktop.secrets`
-  (KeePassXC, KWallet, pass-secret-service, gnome-keyring, …), leave it alone.
-  If `~/.local/share/keyrings/login.keyring` (or `user.keystore`) already
-  exists, `metis-session` starts `gnome-keyring-daemon` instead of
-  `metis-secretsd`. GDM used to unlock that keyring before the session;
-  greetd's Metis PAM stack does the same with `pam_gnome_keyring`. Starting an
-  empty Metis vault in front of it hides Chrome's `Chrome Safe Storage` key, so
-  saved site logins and encrypted bookmarks look gone.
+- **Default:** a Metis session always starts `metis-secretsd`. Chrome and other
+  libsecret clients talk to that provider.
+- **Compatible:** if KeePassXC, KWallet, or pass-secret-service already owns
+  `org.freedesktop.secrets`, leave it alone. If gnome-keyring owns the bus,
+  `metis-secretsd` imports unlocked items, stops gnome-keyring, and takes the
+  name. GNOME keyring files stay on disk for a later GNOME login.
+- **Unlock:** after greetd authenticates (password or Okta), `pam_metis`
+  runs `metis-secrets-login`. That helper writes a one-shot ticket under
+  `$XDG_RUNTIME_DIR/metis/session-unlock`. `metis-secretsd` unlocks
+  `vault.login.bin` with a machine-wrapped DEK from
+  `/var/lib/metis/auth/vault-dek/<user>`. There is no extra password field at
+  login or after login. Existing GNOME items are copied into the Metis vault
+  while the GNOME collection is unlocked.
 - **Packaging:** D-Bus activation lives at
   `/usr/share/metis/dbus-1/services/org.freedesktop.secrets.service` (and
   `metis-session` prepends `/usr/share/metis` to `XDG_DATA_DIRS`). Do **not**
   install into `/usr/share/dbus-1/services/` — that path is owned by
   `gnome-keyring` on Ubuntu/Debian and breaks package upgrades.
-- **At rest:** DEK wraps with Argon2id(login password) in `vault.wrap`; unlock via
-  `org.metis.Secrets1.UnlockWithPassword` (PAM) or Secret Service `Prompt`
-  (shell completes). Legacy plaintext `vault.key` is migrated on first unlock.
-  Shell prompts at startup when locked and on `UnlockPromptNeeded`.
+- **At rest:** the session vault is `vault.login.bin`, encrypted with the
+  machine-wrapped DEK. The older password-wrapped `vault.wrap` / `vault.bin`
+  is merged when a login password is available. Nested sessions without a
+  login ticket still unlock via `org.metis.Secrets1.UnlockWithPassword` or
+  Secret Service `Prompt`. Legacy plaintext `vault.key` migrates on first
+  password unlock.
 - **Re-wrap:** after login password change, `RewrapUnlocked` / `RewrapWithPasswords`
   (Settings → Users hooks the same-user change flow).
 - **Portal Secret:** `metis-portal` implements

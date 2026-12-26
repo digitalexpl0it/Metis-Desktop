@@ -390,7 +390,11 @@ sudo metis-authctl rollback              # undo the last change
 `set-mode idp` refuses when nobody could sign in (no username pattern and no
 linked account). The stack is never `sufficient`, and choosing the password
 on the picker hands over to the normal password stack, so a broken Okta setup
-still leaves local passwords working in `local-idp` mode.
+still leaves local passwords working in `local-idp` mode. After Okta sign-in,
+Metis unlocks its keyring with no extra password prompt, so Chrome can read
+saved logins. Re-apply the mode after updating so `/etc/pam.d/metis-greeter`
+picks up the session hook, and reinstall the session so
+`metis-secrets-login` is installed.
 
 **What users see:** choosing Okta opens Okta's activation page (code already
 filled in) in a panel beside the login card. They sign in and pick a factor,

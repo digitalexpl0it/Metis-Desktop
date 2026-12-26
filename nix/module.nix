@@ -92,9 +92,8 @@ in
     # a failed IdP sign-in ends the attempt.
     security.pam.services.metis-greeter = lib.mkMerge [
       {
-        # Unlock an existing GNOME login keyring at greetd sign-in, same as GDM.
-        # Without it Chrome cannot read the key that encrypts saved logins.
-        enableGnomeKeyring = true;
+        # Metis sessions use metis-secretsd, not gnome-keyring.
+        enableGnomeKeyring = false;
       }
       (lib.mkIf (cfg.greeter.signIn.mode != "local") {
         rules.auth.metis = {
@@ -112,6 +111,15 @@ in
         };
       })
       (lib.mkIf (cfg.greeter.signIn.mode == "idp") { unixAuth = false; })
+      {
+        # Drop a login ticket so metis-secretsd unlocks after password or Okta.
+        rules.session.metisKeyring = {
+          order = 12900;
+          control = "optional";
+          modulePath = "${cfg.package}/lib/security/pam_metis.so";
+          args = [ "ui=metis" ];
+        };
+      }
     ];
 
     hardware.graphics.enable = lib.mkDefault true;

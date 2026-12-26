@@ -3550,6 +3550,7 @@ dependencies = [
  "chacha20poly1305",
  "directories",
  "getrandom 0.4.4",
+ "libc",
  "metis-auth",
  "metis-secrets",
  "serde",
@@ -4307,6 +4308,8 @@ dependencies = [
 name = "pam-metis"
 version = "0.1.36"
 dependencies = [
+ "chacha20poly1305",
+ "getrandom 0.4.4",
  "libc",
  "metis-auth",
  "metis-oidc",

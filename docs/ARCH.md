@@ -137,12 +137,10 @@ Expected in a VM, not bugs:
 - **No window animations (maximize wobble, minimize genie).** The default
   **Auto** graphics profile detects the VM and switches to compatibility mode.
   To test animations, set **Settings → Displays → Graphics** to **Normal**.
-- **"Unlock Metis keyring" after login.** Metis asks once per login for your
-  account password to unlock saved passwords (CalDAV, Viewer, SSH keys). Choose
-  **Later** to skip; apps that need a secret ask again. This prompt is the Metis
-  vault. It does not unlock a GNOME login keyring. If Chrome was used under
-  GDM, its saved logins live in that GNOME keyring; the Metis login screen
-  must unlock it at sign-in (see Greeter below).
+- **"Unlock Metis keyring" after a nested session.** A greetd sign-in unlocks
+  the Metis vault with no extra prompt. A nested `run-metis.sh` session started
+  without the login screen may still ask once for your account password.
+  Choose **Later** to skip; apps that need a secret ask again.
 - **Log in as your normal user, not root.** Running `metis-session` as root
   from a TTY has no proper user session bus, so the keyring can't start and
   apps such as the Viewer can fail to open.
@@ -178,6 +176,7 @@ first**: a broken greeter means no graphical login.
 
    The preview is a window on the current desktop, so it can be shorter than
    the real login screen. The clock stays above the login card either way.
+   Top-right Network and Bluetooth menus talk to NetworkManager and BlueZ.
    ```
 
 4. Point greetd at it and swap display managers. Easiest: Settings →
@@ -214,11 +213,14 @@ first**: a broken greeter means no graphical login.
    `wallpaper` keeps the bundled wallpaper from `/usr/share/metis/wallpapers`.
 5. Pick your user, type your password, **Sign in**. The greeter fades to
    black, the console stays black, and greetd starts `metis-session`. A wrong
-   password shows an error and lets you retry. The greeter PAM stack unlocks an existing GNOME login keyring with
-   that password, the same way GDM did, so Chrome can still read saved site
-   logins. After updating Metis, re-apply sign-in (`sudo metis-authctl
-   set-mode local`, or Apply in Settings) and reinstall the session so
-   `/etc/pam.d/metis-greeter` and `/usr/local/bin/metis-session` pick this up.
+   password shows an error and lets you retry. After password or Okta
+   sign-in, Metis unlocks its keyring with no extra password prompt and
+   Chrome can read saved site logins that were imported from a previous
+   GNOME keyring. After updating Metis, re-apply sign-in (`sudo
+   metis-authctl set-mode local-idp --idp okta`, or Apply in Settings) and
+   reinstall the session so `/etc/pam.d/metis-greeter`, `pam_metis.so`, and
+   `metis-secrets-login` pick this up. Sign out and back in after the
+   install.
 
 **Logs:** `journalctl -b -u greetd` (greetd) and `journalctl -b -t metis-greeter`
 (cage and the greeter). `login-screen setup` starts the greeter through

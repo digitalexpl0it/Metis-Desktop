@@ -225,7 +225,7 @@ struct DevicePanel {
     stack: gtk::Stack,
     web_slot: gtk::Box,
     web_loading: gtk::Spinner,
-    web: RefCell<Option<ApprovalView>>,
+    web: Rc<RefCell<Option<ApprovalView>>>,
     /// Flips between the page and the QR code; hidden without a page.
     switch_page: gtk::Button,
     /// Why the page is not shown (blocked host, offline, …) on the code page.
@@ -394,6 +394,7 @@ pub fn run(
     row.append(&greeter.device.revealer);
     column.append(&row);
     overlay.add_overlay(&column);
+    overlay.add_overlay(&crate::status::status_row());
     overlay.add_overlay(&power_row(&greeter));
     overlay.add_overlay(&greeter.fade_veil);
     window.set_child(Some(&overlay));
@@ -682,6 +683,9 @@ fn build_device_panel() -> DevicePanel {
     web_loading.set_halign(gtk::Align::Center);
     web_loading.set_valign(gtk::Align::Center);
     web_loading.set_visible(false);
+    // The spinner sits in the middle of the Okta page, where Sign in lives.
+    // Keep it from eating pointer clicks; Enter still submits the form.
+    web_loading.set_can_target(false);
     let web_page = gtk::Overlay::new();
     web_page.set_child(Some(&web_slot));
     web_page.add_overlay(&web_loading);
@@ -725,7 +729,7 @@ fn build_device_panel() -> DevicePanel {
         stack,
         web_slot,
         web_loading,
-        web: RefCell::new(None),
+        web: Rc::new(RefCell::new(None)),
         switch_page,
         note,
         qr,
@@ -846,13 +850,18 @@ fn build_card(
 
     let spinner = gtk::Spinner::new();
     spinner.set_visible(false);
+    spinner.set_can_target(false);
     let sign_in_label = gtk::Label::new(None);
+    sign_in_label.set_can_target(false);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_halign(gtk::Align::Center);
+    content.set_can_target(false);
     content.append(&spinner);
     content.append(&sign_in_label);
     let sign_in = gtk::Button::builder().child(&content).build();
     sign_in.add_css_class("suggested-action");
+    sign_in.set_can_target(true);
+    sign_in.set_focus_on_click(true);
 
     let greeter = Greeter {
         avatar,
@@ -1693,16 +1702,22 @@ impl Greeter {
             d.show_page(PAGE_CODE);
             return false;
         }
+        let web = d.web.clone();
         let on_event: Rc<dyn Fn(WebEvent)> = {
             let stack = d.stack.clone();
             let spinner = d.web_loading.clone();
             let note = d.note.clone();
             let switch_page = d.switch_page.clone();
             let label = label.to_string();
+            let web = web.clone();
             Rc::new(move |event| match event {
                 WebEvent::Ready => {
                     spinner.stop();
                     spinner.set_visible(false);
+                    spinner.set_can_target(false);
+                    if let Some(view) = web.borrow().as_ref() {
+                        view.focus();
+                    }
                 }
                 WebEvent::Blocked(host) => {
                     note.set_text(
@@ -1731,17 +1746,20 @@ impl Greeter {
         let height = screen_height(&d.panel).map_or(WEB_PAGE_MAX_HEIGHT, web_page_height);
         d.web_slot.set_size_request(-1, height);
         d.web_slot.append(&view.widget());
-        if self.demo {
-            view.load_demo();
-        } else {
-            view.load(code.open_url());
+        *d.web.borrow_mut() = Some(view);
+        if let Some(view) = d.web.borrow().as_ref() {
+            if self.demo {
+                view.load_demo();
+            } else {
+                view.load(code.open_url());
+            }
+            view.focus();
         }
         d.web_loading.set_visible(true);
         d.web_loading.start();
         d.switch_page.set_visible(true);
         d.show_page(PAGE_WEB);
-        view.focus();
-        *d.web.borrow_mut() = Some(view);
+        d.web_loading.set_can_target(false);
         true
     }
 
@@ -1759,16 +1777,22 @@ impl Greeter {
             d.switch_page.set_visible(false);
             return false;
         }
+        let web = d.web.clone();
         let on_event: Rc<dyn Fn(WebEvent)> = {
             let spinner = d.web_loading.clone();
             let note = d.note.clone();
             let label = label.to_string();
             let weak = self.this.borrow().clone();
             let redirect_uri = req.redirect_uri.clone();
+            let web = web.clone();
             Rc::new(move |event| match event {
                 WebEvent::Ready => {
                     spinner.stop();
                     spinner.set_visible(false);
+                    spinner.set_can_target(false);
+                    if let Some(view) = web.borrow().as_ref() {
+                        view.focus();
+                    }
                 }
                 WebEvent::Blocked(host) => {
                     note.set_text(
@@ -1813,13 +1837,16 @@ impl Greeter {
         let height = screen_height(&d.panel).map_or(WEB_PAGE_MAX_HEIGHT, web_page_height);
         d.web_slot.set_size_request(-1, height);
         d.web_slot.append(&view.widget());
-        view.load(&req.url);
+        *d.web.borrow_mut() = Some(view);
+        if let Some(view) = d.web.borrow().as_ref() {
+            view.load(&req.url);
+            view.focus();
+        }
         d.web_loading.set_visible(true);
         d.web_loading.start();
         d.switch_page.set_visible(true);
         d.show_page(PAGE_WEB);
-        view.focus();
-        *d.web.borrow_mut() = Some(view);
+        d.web_loading.set_can_target(false);
         true
     }
 

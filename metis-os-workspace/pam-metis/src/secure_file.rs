@@ -32,6 +32,15 @@ pub enum SecureFileError {
 }
 
 pub fn read(path: &Path, owner: u32) -> Result<String, SecureFileError> {
+    let bytes = read_bytes(path, owner, MAX_FILE_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| SecureFileError::Insecure {
+        path: path.display().to_string(),
+        reason: "it is not UTF-8 text".into(),
+    })
+}
+
+/// Same checks as [`read`], for small binary files (wrapped login secrets).
+pub fn read_bytes(path: &Path, owner: u32, max_bytes: u64) -> Result<Vec<u8>, SecureFileError> {
     let shown = path.display().to_string();
     let file = OpenOptions::new()
         .read(true)
@@ -74,24 +83,20 @@ pub fn read(path: &Path, owner: u32) -> Result<String, SecureFileError> {
             meta.mode() & 0o7777
         )));
     }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(insecure(format!(
-            "it is larger than {MAX_FILE_BYTES} bytes"
-        )));
+    if meta.len() > max_bytes {
+        return Err(insecure(format!("it is larger than {max_bytes} bytes")));
     }
-    let mut text = String::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut text)
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
         .map_err(|source| SecureFileError::Io {
             path: shown.clone(),
             source,
         })?;
-    if text.len() as u64 > MAX_FILE_BYTES {
-        return Err(insecure(format!(
-            "it is larger than {MAX_FILE_BYTES} bytes"
-        )));
+    if bytes.len() as u64 > max_bytes {
+        return Err(insecure(format!("it is larger than {max_bytes} bytes")));
     }
-    Ok(text)
+    Ok(bytes)
 }
 
 #[cfg(test)]

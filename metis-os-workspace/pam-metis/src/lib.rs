@@ -1,10 +1,12 @@
 //! `pam_metis`: sign in through an OIDC identity provider (Okta device flow).
 //!
 //! A PAM `auth` module for the Metis greeter (greetd), TTY logins and SSH.
-//! It never sees a password: it asks the IdP for a device code, shows the
-//! verification URL and code through the PAM conversation, polls until the
-//! user approves in a browser, verifies the signed ID token (MFA, freshness,
-//! group policy) and maps it to a local account.
+//! Sign-in itself never uses the local password: it asks the IdP for a
+//! device code, shows the verification URL and code through the PAM
+//! conversation, polls until the user approves in a browser, verifies the
+//! signed ID token (MFA, freshness, group policy) and maps it to a local
+//! account. After a greeter login the session hook drops a ticket so
+//! `metis-secretsd` can unlock with no extra password prompt (see [`keyring`]).
 //!
 //! The crate is both the module (`cdylib` → `pam_metis.so`) and a library:
 //! [`flow::authenticate`] holds the whole state machine behind small traits
@@ -19,6 +21,7 @@ pub mod args;
 pub mod audit;
 pub mod config;
 pub mod flow;
+pub mod keyring;
 pub mod links;
 
 mod ffi;

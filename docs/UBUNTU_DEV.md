@@ -174,18 +174,19 @@ Metis **owns the default session provider** (`metis-secretsd`) for
 the standard D-Bus API — not a Metis-private store. Decision:
 [`docs/decisions/secret-service-provider.md`](decisions/secret-service-provider.md).
 
-`metis-session` / `run-metis.sh` start `metis-secretsd` when the bus name is free.
-If another provider already owns the bus (KeePassXC, KWallet, pass-secret-service,
-gnome-keyring, …), Metis leaves it alone. When a GNOME login keyring already
-exists on disk, the login session starts `gnome-keyring-daemon` instead, so
-Chrome and other apps can still read secrets stored before Metis. The Metis
-login screen unlocks that keyring with the password entered at sign-in
-(`pam_gnome_keyring` in `/etc/pam.d/metis-greeter`).
+`metis-session` / `run-metis.sh` start `metis-secretsd`. If KeePassXC, KWallet,
+or pass-secret-service already owns the bus, Metis leaves it alone. If
+gnome-keyring owns the bus, Metis imports unlocked items and replaces it.
+The login screen (`session pam_metis`) writes a ticket so the vault unlocks
+after password or Okta with no extra password prompt. Re-apply sign-in after
+updating so the stack includes `session pam_metis`, and reinstall the session
+so `metis-secrets-login` is on PATH.
 
-Vault files live under `~/.local/share/metis/secrets/`: `vault.bin` (encrypted
-items) plus `vault.wrap` (Argon2id-wrapped DEK). The daemon starts **locked**;
-unlock with the login password via D-Bus `org.metis.Secrets1.UnlockWithPassword`
-or Secret Service `Prompt` (shell listens for `UnlockPromptNeeded`). Legacy
+Vault files live under `~/.local/share/metis/secrets/`: `vault.login.bin`
+(session items) plus the older `vault.bin` / `vault.wrap` password wrap.
+A greetd login unlocks from the ticket. Nested sessions without a ticket
+still unlock with the login password via D-Bus
+`org.metis.Secrets1.UnlockWithPassword` or Secret Service `Prompt`. Legacy
 plaintext `vault.key` migrates away on first successful unlock. Portal
 `org.freedesktop.impl.portal.Secret` is implemented by `metis-portal`. After a
 login password change, call `RewrapUnlocked` / `RewrapWithPasswords` (Settings →
@@ -247,6 +248,8 @@ layer-shell overlay (no third-party PolicyKit agent required). Users / Date &
 Time / Updates settings use the same agent with actions in
 `packaging/polkit/org.metis.policy` (install to
 `/usr/share/polkit-1/actions/org.metis.policy` when updating `metis-remote`).
+`packaging/polkit/49-metis-greeter.rules` installs to
+`/usr/share/polkit-1/rules.d/` with `run-metis.sh --install-session`.
 On Ubuntu polkit 127+, keep `polkit-agent-helper.socket` enabled so the agent
 can authenticate via `/run/polkit/agent-helper.socket` without a setuid helper.
 See USER_GUIDE → Remote desktop / Users / Updates.

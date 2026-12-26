@@ -11,12 +11,10 @@
 # works as break-glass.
 auth       requisite    pam_nologin.so
 @AUTH@
-# Unlock an existing GNOME login keyring with the password just entered.
-# Without this, greetd starts a session whose Secret Service is empty and
-# Chrome cannot decrypt saved logins or bookmarks. The leading "-" skips
-# the line when pam_gnome_keyring is not installed.
--auth      optional     pam_gnome_keyring.so
 account    include      system-local-login
 session    include      system-local-login
--session   optional     pam_gnome_keyring.so auto_start
+# Drop a login ticket so metis-secretsd unlocks with no extra password prompt,
+# including after Okta. The leading "-" skips the line when pam_metis is not
+# installed.
+-session   optional     pam_metis.so ui=metis
 password   include      system-local-login

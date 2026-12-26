@@ -167,9 +167,13 @@ mod tests {
         let local = pam_stack(&AuthMode::Local, Flavor::Debian).unwrap();
         assert!(local.starts_with("#%PAM-1.0\n# Managed by metis-authctl"));
         assert!(local.contains("\n@include common-auth\n"));
-        assert!(!local.contains("pam_metis"));
-        assert!(local.contains("-auth      optional   pam_gnome_keyring.so"));
-        assert!(local.contains("-session   optional   pam_gnome_keyring.so auto_start"));
+        assert!(
+            !local
+                .lines()
+                .any(|l| l.starts_with("auth") && l.contains("pam_metis"))
+        );
+        assert!(!local.contains("pam_gnome_keyring.so"));
+        assert!(local.contains("-session   optional   pam_metis.so ui=metis"));
 
         let both = pam_stack(&AuthMode::LocalIdp("okta".into()), Flavor::Debian).unwrap();
         let auth: Vec<&str> = both
@@ -200,8 +204,8 @@ mod tests {
                 assert!(is_managed(&stack));
                 assert!(!stack.contains("@MODE@") && !stack.contains("@AUTH@"));
                 assert!(!stack.contains("sufficient"));
-                assert!(stack.contains("pam_gnome_keyring.so"));
-                assert!(stack.contains("pam_gnome_keyring.so auto_start"));
+                assert!(!stack.contains("pam_gnome_keyring.so"));
+                assert!(stack.contains("pam_metis.so ui=metis"));
                 assert_eq!(stack_mode(&stack), Some(mode));
             }
         }

@@ -677,11 +677,18 @@ fn stylesheet(tokens: &ThemeTokens) -> String {
             color: {text};
         }}
         button.metis-greeter-power,
+        menubutton.metis-greeter-power,
+        menubutton.metis-greeter-power > button,
         button.metis-greeter-power:hover,
+        menubutton.metis-greeter-power > button:hover,
         button.metis-greeter-power:active,
+        menubutton.metis-greeter-power > button:active,
         button.metis-greeter-power:focus,
+        menubutton.metis-greeter-power > button:focus,
         button.metis-greeter-power:focus-visible,
-        button.metis-greeter-power:checked {{
+        menubutton.metis-greeter-power > button:focus-visible,
+        button.metis-greeter-power:checked,
+        menubutton.metis-greeter-power > button:checked {{
             outline: none;
             outline-width: 0;
             outline-offset: 0;
@@ -689,23 +696,61 @@ fn stylesheet(tokens: &ThemeTokens) -> String {
             border-radius: 999px;
             background-image: none;
         }}
-        button.metis-greeter-power {{
+        button.metis-greeter-power,
+        menubutton.metis-greeter-power > button {{
             background-color: color-mix(in srgb, {surface} 70%, transparent);
             min-width: 44px;
             min-height: 44px;
             padding: 0;
             border: 1px solid color-mix(in srgb, {text} 12%, transparent);
         }}
-        button.metis-greeter-power image {{
+        button.metis-greeter-power image,
+        menubutton.metis-greeter-power > button image {{
             color: {text};
         }}
-        button.metis-greeter-power:hover {{
+        button.metis-greeter-power:hover,
+        menubutton.metis-greeter-power > button:hover {{
             background-color: color-mix(in srgb, {accent} 35%, {surface});
             border-color: {accent};
         }}
-        button.metis-greeter-power:focus-visible {{
+        button.metis-greeter-power:focus-visible,
+        menubutton.metis-greeter-power > button:focus-visible {{
             border-color: {accent};
             border-width: 2px;
+        }}
+        popover.metis-greeter-status {{
+            background-color: {surface};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 12px;
+            padding: 8px;
+        }}
+        popover.metis-greeter-status label {{
+            color: {text};
+        }}
+        popover.metis-greeter-status label.metis-greeter-muted {{
+            color: {muted};
+        }}
+        popover.metis-greeter-status label.metis-greeter-error {{
+            color: {danger};
+        }}
+        popover.metis-greeter-status button.metis-greeter-secondary {{
+            background-color: {raised};
+        }}
+        popover.metis-greeter-status list.metis-greeter-status-list {{
+            background-color: transparent;
+        }}
+        popover.metis-greeter-status list.metis-greeter-status-list row {{
+            background-color: {raised};
+            border-radius: 8px;
+            padding: 6px 8px;
+            margin: 2px 0;
+        }}
+        popover.metis-greeter-status list.metis-greeter-status-list row:hover {{
+            background-color: color-mix(in srgb, {accent} 22%, {raised});
+        }}
+        popover.metis-greeter-status list.metis-greeter-status-list row.metis-greeter-status-connected {{
+            background-color: color-mix(in srgb, {accent} 28%, {raised});
         }}
         "#
     )

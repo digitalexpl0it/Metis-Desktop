@@ -14,6 +14,8 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
 libc = "0.2"
 metis-oidc = { path = "../metis-oidc" }
 metis-protocol = { workspace = true }
