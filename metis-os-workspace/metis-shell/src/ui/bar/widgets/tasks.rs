@@ -56,6 +56,8 @@ fn dock_signature(windows: &[WindowInfo], focused: Option<u32>, pinned: &[String
             w.minimized as u8,
             w.app_id.as_deref().unwrap_or(""),
         ));
+        sig.push_str(w.title.as_str());
+        sig.push(';');
     }
     sig.push('|');
     sig.push_str(&pinned.join(","));
@@ -214,6 +216,8 @@ struct Group {
     pin_id: Option<String>,
     name: String,
     icon: gio::Icon,
+    /// Resolved launcher entry, used to paint with the same loader as the menu.
+    entry: Option<AppEntry>,
     exec: Option<Vec<String>>,
     windows: Vec<WindowInfo>,
     pinned: bool,
@@ -250,24 +254,6 @@ fn fallback_icon() -> gio::Icon {
 
 fn icon_or_fallback(entry: &AppEntry) -> gio::Icon {
     entry.icon.clone().unwrap_or_else(fallback_icon)
-}
-
-fn matches_app_id(entry: &AppEntry, needle: &str) -> bool {
-    let base = entry
-        .id
-        .strip_suffix(".desktop")
-        .unwrap_or(&entry.id)
-        .to_lowercase();
-    base == needle
-        || entry.id.to_lowercase() == needle
-        || entry
-            .wm_class
-            .as_deref()
-            .is_some_and(|w| w.to_lowercase() == needle)
-        || entry
-            .flatpak_id
-            .as_deref()
-            .is_some_and(|f| f.to_lowercase() == needle)
 }
 
 fn rebuild(
@@ -316,22 +302,14 @@ fn rebuild(
 
     // Enumerate installed apps once per rebuild for icon/name/exec resolution.
     let apps = applications::list_apps();
-    let resolve = |app_id: &str| -> Option<&AppEntry> {
-        let needle = app_id.trim().to_lowercase();
-        if needle.is_empty() {
-            return None;
-        }
-        apps.iter().find(|e| matches_app_id(e, &needle))
-    };
-    // When a window never reports an `app_id` (GTK sets it late, X11 apps, etc.)
-    // fall back to matching its title against an installed app name so it still
-    // gets a real icon where possible.
-    let resolve_by_title = |title: &str| -> Option<&AppEntry> {
-        let needle = title.trim().to_lowercase();
-        if needle.is_empty() {
-            return None;
-        }
-        apps.iter().find(|e| e.name.to_lowercase() == needle)
+    let resolve_window = |w: &WindowInfo| -> Option<AppEntry> {
+        applications::find_app_for_window(&apps, w.app_id.as_deref(), &w.title)
+            .cloned()
+            .or_else(|| {
+                w.app_id
+                    .as_deref()
+                    .and_then(applications::resolve_entry_for_id)
+            })
     };
 
     tracing::info!(
@@ -347,9 +325,7 @@ fn rebuild(
     for id in pinned {
         // Prefer the visible app index, then a direct .desktop lookup so
         // OnlyShowIn=GNOME apps (Terminal, …) still get a real Exec line.
-        let entry = apps
-            .iter()
-            .find(|e| matches_app_id(e, &id.to_lowercase()))
+        let entry = applications::find_app_for_window(&apps, Some(id), "")
             .cloned()
             .or_else(|| applications::resolve_entry_for_id(id));
         // Index by the resolved desktop id when possible so running windows
@@ -361,13 +337,14 @@ fn rebuild(
         if index.contains_key(&key) {
             continue;
         }
-        let (name, icon, exec, resolved, pin_id) = match entry {
+        let (name, icon, exec, resolved, pin_id, stored) = match entry {
             Some(e) => (
                 e.name.clone(),
                 icon_or_fallback(&e),
                 Some(e.exec.clone()),
                 true,
                 Some(e.id.clone()),
+                Some(e),
             ),
             None => (
                 prettify_app_id(id),
@@ -375,6 +352,7 @@ fn rebuild(
                 None,
                 false,
                 Some(id.clone()),
+                None,
             ),
         };
         index.insert(key, groups.len());
@@ -382,6 +360,7 @@ fn rebuild(
             pin_id,
             name,
             icon,
+            entry: stored,
             exec,
             windows: Vec::new(),
             pinned: true,
@@ -391,52 +370,39 @@ fn rebuild(
 
     // Then running windows, merged into pinned groups or appended as new ones.
     for w in &visible {
-        let (pin_id, key, name, icon, exec, resolved) = match w.app_id.as_deref() {
-            Some(app_id) if !app_id.is_empty() => {
-                if let Some(e) = resolve(app_id) {
-                    (
-                        Some(e.id.clone()),
-                        e.id.to_lowercase(),
-                        e.name.clone(),
-                        icon_or_fallback(e),
-                        Some(e.exec.clone()),
-                        true,
-                    )
-                } else {
-                    // No matching desktop entry: prefer the human-readable window
-                    // title over the raw app_id (e.g. "Metis Settings" rather than
-                    // "com.metis.Settings") for the label and tooltip.
-                    (
-                        Some(app_id.to_string()),
-                        app_id.to_lowercase(),
-                        window_label(w),
-                        applications::resolve_icon_for_app_id(Some(app_id)),
-                        None,
-                        false,
-                    )
-                }
-            }
-            _ => {
-                if let Some(e) = resolve_by_title(&w.title) {
-                    (
-                        Some(e.id.clone()),
-                        e.id.to_lowercase(),
-                        e.name.clone(),
-                        icon_or_fallback(e),
-                        Some(e.exec.clone()),
-                        true,
-                    )
-                } else {
-                    (
-                        None,
-                        format!("win:{}", w.id),
-                        window_label(w),
-                        fallback_icon(),
-                        None,
-                        false,
-                    )
-                }
-            }
+        let (pin_id, key, name, icon, exec, resolved, stored) = if let Some(e) = resolve_window(w) {
+            (
+                Some(e.id.clone()),
+                e.id.to_lowercase(),
+                e.name.clone(),
+                icon_or_fallback(&e),
+                Some(e.exec.clone()),
+                true,
+                Some(e),
+            )
+        } else if let Some(app_id) = w.app_id.as_deref().filter(|id| !id.is_empty()) {
+            // No matching desktop entry: prefer the human-readable window
+            // title over the raw app_id (e.g. "Metis Settings" rather than
+            // "com.metis.Settings") for the label and tooltip.
+            (
+                Some(app_id.to_string()),
+                app_id.to_lowercase(),
+                window_label(w),
+                applications::resolve_icon_for_app_id(Some(app_id)),
+                None,
+                false,
+                None,
+            )
+        } else {
+            (
+                None,
+                format!("win:{}", w.id),
+                window_label(w),
+                fallback_icon(),
+                None,
+                false,
+                None,
+            )
         };
 
         if let Some(&i) = index.get(&key) {
@@ -445,29 +411,26 @@ fn rebuild(
             // entry so the tooltip and Exec line are usable.
             if !groups[i].resolved {
                 groups[i].name = window_label(w);
-                let resolved = w
-                    .app_id
-                    .as_deref()
-                    .and_then(resolve)
-                    .or_else(|| resolve_by_title(&w.title));
-                if let Some(e) = resolved {
-                    groups[i].icon = icon_or_fallback(e);
+                if let Some(e) = resolve_window(w) {
+                    groups[i].icon = icon_or_fallback(&e);
                     groups[i].exec = Some(e.exec.clone());
                     groups[i].pin_id = Some(e.id.clone());
+                    groups[i].entry = Some(e);
                     groups[i].resolved = true;
                 }
             } else if groups[i].exec.is_none() {
                 // Pinned with icon/name but missing Exec (e.g. OnlyShowIn hide) —
                 // fill in a launch command once we can resolve the desktop entry.
-                let resolved = w.app_id.as_deref().and_then(resolve).or_else(|| {
+                let resolved = resolve_window(w).or_else(|| {
                     groups[i]
                         .pin_id
                         .as_deref()
-                        .and_then(|id| apps.iter().find(|e| matches_app_id(e, &id.to_lowercase())))
+                        .and_then(applications::resolve_entry_for_id)
                 });
                 if let Some(e) = resolved {
                     groups[i].exec = Some(e.exec.clone());
                     groups[i].pin_id = Some(e.id.clone());
+                    groups[i].entry = Some(e);
                 }
             }
             groups[i].windows.push(w.clone());
@@ -477,6 +440,7 @@ fn rebuild(
                 pin_id,
                 name,
                 icon,
+                entry: stored,
                 exec,
                 windows: vec![w.clone()],
                 pinned: false,
@@ -502,6 +466,25 @@ fn window_label(w: &WindowInfo) -> String {
     } else {
         w.title.clone()
     }
+}
+
+fn paint_group_icon(image: &gtk::Image, group: &Group) {
+    if let Some(entry) = group.entry.as_ref() {
+        applications::set_app_icon(image, entry, TASK_ICON_SIZE);
+        return;
+    }
+    if let Some(w) = group.windows.first() {
+        applications::paint_window_icon(image, w.app_id.as_deref(), &w.title, TASK_ICON_SIZE);
+        return;
+    }
+    if let Some(pin_id) = group.pin_id.as_deref()
+        && let Some(entry) = applications::resolve_entry_for_id(pin_id)
+    {
+        applications::set_app_icon(image, &entry, TASK_ICON_SIZE);
+        return;
+    }
+    image.set_pixel_size(TASK_ICON_SIZE);
+    image.set_from_gicon(&group.icon);
 }
 
 fn task_button(group: &Group, focused: Option<u32>) -> gtk::Button {
@@ -530,8 +513,8 @@ fn task_button(group: &Group, focused: Option<u32>) -> gtk::Button {
     }
 
     let overlay = gtk::Overlay::new();
-    let image = gtk::Image::from_gicon(&group.icon);
-    image.set_pixel_size(TASK_ICON_SIZE);
+    let image = gtk::Image::new();
+    paint_group_icon(&image, group);
     overlay.set_child(Some(&image));
 
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);

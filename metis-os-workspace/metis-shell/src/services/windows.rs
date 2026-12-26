@@ -10,6 +10,49 @@ use metis_protocol::{CompositorEvent, WindowInfo};
 
 const FOCUS_MRU_CAP: usize = 32;
 
+fn anonymous_window_title(title: &str) -> bool {
+    let title = title.trim();
+    title.is_empty() || title.eq_ignore_ascii_case("Application")
+}
+
+fn inherit_missing_app_id(
+    windows: &[WindowInfo],
+    focused: Option<u32>,
+    app_id: Option<String>,
+    title: &str,
+) -> Option<String> {
+    if app_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return app_id;
+    }
+    if !anonymous_window_title(title) {
+        return app_id;
+    }
+    focused
+        .and_then(|fid| windows.iter().find(|w| w.id == fid))
+        .and_then(|w| w.app_id.clone())
+        .filter(|id| !id.trim().is_empty())
+        .or(app_id)
+}
+
+fn inherit_closed_app_id(windows: &mut [WindowInfo], app_id: &str) -> bool {
+    if app_id.trim().is_empty() {
+        return false;
+    }
+    let mut inherited = false;
+    for window in windows.iter_mut() {
+        if window
+            .app_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+            && anonymous_window_title(&window.title)
+        {
+            window.app_id = Some(app_id.to_string());
+            inherited = true;
+        }
+    }
+    inherited
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowsSnapshot {
     pub windows: Vec<WindowInfo>,
@@ -174,7 +217,23 @@ pub fn reconcile_now() {
                     Some(fid) if windows.iter().any(|w| w.id == fid) => Some(fid),
                     _ => list_focus,
                 };
+                let previous: Vec<(u32, Option<String>)> = store
+                    .windows
+                    .iter()
+                    .map(|w| (w.id, w.app_id.clone()))
+                    .collect();
                 store.windows = windows;
+                for window in &mut store.windows {
+                    if window
+                        .app_id
+                        .as_deref()
+                        .is_none_or(|id| id.trim().is_empty())
+                        && let Some((_, Some(prev))) =
+                            previous.iter().find(|(id, _)| *id == window.id)
+                    {
+                        window.app_id = Some(prev.clone());
+                    }
+                }
                 store.focused = focused;
                 for w in &mut store.windows {
                     w.focused = Some(w.id) == focused;
@@ -216,9 +275,13 @@ pub fn apply_event(evt: &CompositorEvent) {
                 app_id,
                 suggested_rect,
             } => {
+                let app_id =
+                    inherit_missing_app_id(&store.windows, store.focused, app_id.clone(), title);
                 if let Some(w) = store.windows.iter_mut().find(|w| w.id == *id) {
                     w.title = title.clone();
-                    w.app_id = app_id.clone();
+                    if app_id.is_some() || w.app_id.is_none() {
+                        w.app_id = app_id.clone();
+                    }
                 } else {
                     store.windows.push(WindowInfo {
                         id: *id,
@@ -236,19 +299,31 @@ pub fn apply_event(evt: &CompositorEvent) {
                 true
             }
             CompositorEvent::WindowClosed { id } => {
+                let closed_app_id = store
+                    .windows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .and_then(|w| w.app_id.clone());
                 let before = store.windows.len();
                 store.windows.retain(|w| w.id != *id);
                 store.focus_mru.retain(|x| x != id);
                 if store.focused == Some(*id) {
                     store.focused = None;
                 }
-                store.windows.len() != before
+                let inherited = closed_app_id
+                    .as_deref()
+                    .is_some_and(|app_id| inherit_closed_app_id(&mut store.windows, app_id));
+                store.windows.len() != before || inherited
             }
             CompositorEvent::WindowMetadata { id, title, app_id } => {
                 if let Some(w) = store.windows.iter_mut().find(|w| w.id == *id) {
-                    let app_changed = w.app_id != *app_id;
+                    let next_app_id = match app_id {
+                        Some(id) if !id.trim().is_empty() => Some(id.clone()),
+                        _ => w.app_id.clone(),
+                    };
+                    let app_changed = w.app_id != next_app_id;
                     w.title = title.clone();
-                    w.app_id = app_id.clone();
+                    w.app_id = next_app_id;
                     // Title-only updates (tab switches, document edits) must not
                     // rebuild the dock — that destroys task buttons while popovers
                     // are open and can corrupt GTK layout.
@@ -322,15 +397,18 @@ pub fn apply_event(evt: &CompositorEvent) {
         }
     });
     match evt {
-        CompositorEvent::WindowOpened {
-            app_id: Some(app_id),
-            ..
-        }
-        | CompositorEvent::WindowMetadata {
-            app_id: Some(app_id),
-            ..
-        } => {
-            crate::services::launch_pending::clear_for_window(app_id);
+        CompositorEvent::WindowOpened { app_id, title, .. }
+        | CompositorEvent::WindowMetadata { app_id, title, .. } => {
+            if let Some(app_id) = app_id.as_deref() {
+                crate::services::launch_pending::clear_for_window(app_id);
+            }
+            if let Some(entry) =
+                crate::services::applications::resolve_entry_for_window(app_id.as_deref(), title)
+            {
+                crate::services::launch_pending::clear_id(&entry.id);
+            } else if app_id.is_none() && !title.trim().is_empty() {
+                crate::services::launch_pending::clear_for_window(title);
+            }
         }
         _ => {}
     }
@@ -370,6 +448,25 @@ mod tests {
             output: output.into(),
             workspace,
         }
+    }
+
+    #[test]
+    fn anonymous_splash_inherits_focused_launcher() {
+        let mut launcher = win(1, "metis-0", 1);
+        launcher.app_id = Some("Minecraft-launcher".into());
+        launcher.title = "Application".into();
+        let inherited = inherit_missing_app_id(&[launcher], Some(1), None, "Application");
+        assert_eq!(inherited.as_deref(), Some("Minecraft-launcher"));
+    }
+
+    #[test]
+    fn closing_launcher_stamps_anonymous_splash() {
+        let mut splash = win(2, "metis-0", 1);
+        splash.app_id = None;
+        splash.title = "Application".into();
+        let mut windows = vec![splash];
+        assert!(inherit_closed_app_id(&mut windows, "Minecraft-launcher"));
+        assert_eq!(windows[0].app_id.as_deref(), Some("Minecraft-launcher"));
     }
 
     #[test]

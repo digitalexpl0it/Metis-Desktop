@@ -211,9 +211,7 @@ pub fn thumb_or_icon_widget(
         pic.add_css_class("metis-window-thumb");
         return pic.upcast();
     }
-    let img = gtk::Image::from_gicon(&crate::services::applications::resolve_icon_for_app_id(
-        w.app_id.as_deref(),
-    ));
-    img.set_pixel_size(icon_px);
+    let img = gtk::Image::new();
+    crate::services::applications::paint_window_icon(&img, w.app_id.as_deref(), &w.title, icon_px);
     img.upcast()
 }

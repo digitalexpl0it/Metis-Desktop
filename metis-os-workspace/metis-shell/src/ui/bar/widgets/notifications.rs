@@ -131,7 +131,7 @@ where
 
 /// Focus a running window for `desktop_entry` when possible; otherwise launch.
 pub(crate) fn open_desktop_entry(entry: &str) {
-    use crate::services::applications::{self, entry_matches_app_id};
+    use crate::services::applications::{self, window_belongs_to_entry};
     use crate::services::windows;
 
     if let Some(app) = applications::resolve_entry_for_id(entry) {
@@ -139,11 +139,7 @@ pub(crate) fn open_desktop_entry(entry: &str) {
         let mut matches: Vec<u32> = snap
             .windows
             .iter()
-            .filter(|w| {
-                w.app_id
-                    .as_deref()
-                    .is_some_and(|aid| entry_matches_app_id(&app, aid))
-            })
+            .filter(|w| window_belongs_to_entry(&app, w.app_id.as_deref(), &w.title))
             .map(|w| w.id)
             .collect();
         if !matches.is_empty() {

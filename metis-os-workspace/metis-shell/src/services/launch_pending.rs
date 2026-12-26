@@ -105,6 +105,7 @@ pub fn match_keys_for_entry(entry: &AppEntry) -> Vec<String> {
     if let Some(fp) = entry.flatpak_id.as_deref() {
         push_key(&mut keys, fp);
     }
+    push_key(&mut keys, &entry.name);
     keys
 }
 
@@ -120,7 +121,12 @@ fn push_key(keys: &mut Vec<String>, raw: &str) {
 }
 
 fn keys_match(keys: &[String], needle: &str) -> bool {
-    keys.iter().any(|k| k == needle)
+    let needle_norm = crate::services::applications::normalize_app_token(needle);
+    keys.iter().any(|k| {
+        k == needle
+            || (!needle_norm.is_empty()
+                && crate::services::applications::normalize_app_token(k) == needle_norm)
+    })
 }
 
 thread_local! {
@@ -310,5 +316,16 @@ mod tests {
         assert!(keys.iter().any(|k| k == "org.gnome.nautilus.desktop"));
         assert!(keys.iter().any(|k| k == "org.gnome.nautilus"));
         assert!(keys.iter().any(|k| k == "nautilus"));
+        assert!(keys.iter().any(|k| k == "files"));
+    }
+
+    #[test]
+    fn clears_by_display_name_with_spaces() {
+        let mut map = PendingMap::default();
+        let e = entry("github-desktop.desktop", "GitHub Desktop", None, None);
+        assert!(map.try_begin(&e.id, match_keys_for_entry(&e)));
+        let cleared = map.clear_for_window("GitHub Desktop");
+        assert_eq!(cleared, vec!["github-desktop.desktop".to_string()]);
+        assert!(!map.is_pending(&e.id));
     }
 }

@@ -216,8 +216,13 @@ shell network widget.
 ### Taskbar dock
 
 The dock shows apps running on the **current output and workspace**, grouped by
-app identity. A dot marks running apps; the focused app is highlighted; minimized
-apps are dimmed. A pinned icon pulses while that app’s launch is still pending.
+app identity. A running window is matched to its launcher entry by desktop id,
+`StartupWMClass`, Flatpak id, display name, and window title, so the dock uses
+the same icon the Metis menu shows. Launchers that replace their first window
+with a splash that reports no class keep the original identity, so the icon
+stays and the app can still be pinned. A dot marks running apps; the focused
+app is highlighted; minimized apps are dimmed. A pinned icon pulses while that
+app’s launch is still pending.
 
 - **Left-click** — focus the window (or minimize it if already focused). If an
   app has several windows, a picker popover appears. Pinned-but-not-running apps

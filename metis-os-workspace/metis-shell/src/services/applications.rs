@@ -376,6 +376,23 @@ pub fn set_app_icon(image: &gtk::Image, entry: &AppEntry, size: i32) {
     image.set_icon_name(Some(FALLBACK_ICON_NAME));
 }
 
+/// Paint the launcher icon for a running window, using the same loader as the
+/// Metis menu (`set_app_icon`) so FileIcon paths and theme overrides match.
+pub fn paint_window_icon(image: &gtk::Image, app_id: Option<&str>, title: &str, size: i32) {
+    if let Some(id) = app_id
+        && paint_app_icon_override(image, id, size)
+    {
+        image.set_pixel_size(size);
+        return;
+    }
+    if let Some(entry) = resolve_entry_for_window(app_id, title) {
+        set_app_icon(image, &entry, size);
+        return;
+    }
+    image.set_pixel_size(size);
+    image.set_from_gicon(&resolve_icon_for_app_id(app_id));
+}
+
 fn paint_app_icon_override(image: &gtk::Image, desktop_id: &str, size: i32) -> bool {
     let Some(override_icon) = metis_config::resolve_app_icon_override(desktop_id) else {
         return false;
@@ -455,10 +472,40 @@ fn paint_file_icon(image: &gtk::Image, path: Option<std::path::PathBuf>) -> bool
 /// Resolve a running window's Wayland `app_id` to its launcher entry. The
 /// Wayland `app_id` is usually reverse-DNS (e.g. `org.gnome.Calculator`), which
 /// matches a desktop file basename, but some apps report their `StartupWMClass`
-/// instead — both are matched case-insensitively. Falls back to a direct
-/// `.desktop` lookup so `OnlyShowIn=GNOME` apps still resolve under Metis.
+/// or display name instead — those are matched case-insensitively, with spaces
+/// and hyphens treated as the same separator. Falls back to a direct `.desktop`
+/// lookup so `OnlyShowIn=GNOME` apps still resolve under Metis.
 pub fn resolve_entry_for_app_id(app_id: &str) -> Option<AppEntry> {
-    resolve_entry_for_id(app_id)
+    resolve_entry_for_window(Some(app_id), "")
+}
+
+/// Resolve a running window to its launcher entry from `app_id` and title.
+///
+/// Used by the dock, Task View, and peeks so a window whose class is the app
+/// display name (GitHub Desktop) or a game/helper class still picks up the
+/// same `.desktop` icon the menu shows.
+pub fn resolve_entry_for_window(app_id: Option<&str>, title: &str) -> Option<AppEntry> {
+    let apps = list_apps();
+    if let Some(entry) = find_app_for_window(&apps, app_id, title) {
+        return Some(entry.clone());
+    }
+    if let Some(id) = app_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(entry) = resolve_entry_for_id(id) {
+            return Some(entry);
+        }
+        if let Some(desktop_id) = steam_game_desktop_id(id)
+            && let Some(entry) = entry_from_desktop_candidate(&desktop_id)
+        {
+            return Some(entry);
+        }
+    }
+    let title = title.trim();
+    if !title.is_empty()
+        && let Some(entry) = resolve_entry_for_id(title)
+    {
+        return Some(entry);
+    }
+    None
 }
 
 /// Resolve a window's `app_id` to a displayable icon, falling back to a generic
@@ -512,28 +559,190 @@ fn metis_settings_icon_path() -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn matches_app_id(entry: &AppEntry, needle: &str) -> bool {
-    let base = entry
-        .id
-        .strip_suffix(".desktop")
-        .unwrap_or(&entry.id)
-        .to_lowercase();
-    base == needle
-        || entry.id.to_lowercase() == needle
+fn desktop_base(id: &str) -> &str {
+    id.strip_suffix(".desktop").unwrap_or(id)
+}
+
+/// Fold an app identity into a comparable token: lowercase, `.desktop` stripped,
+/// and runs of spaces / `_` / `-` / `.` / `*` treated as a single hyphen.
+pub(crate) fn normalize_app_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed
+        .get(..trimmed.len().saturating_sub(8))
+        .filter(|_| {
+            trimmed
+                .get(trimmed.len().saturating_sub(8)..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".desktop"))
+        })
+        .unwrap_or(trimmed);
+    let mut out = String::with_capacity(base.len());
+    let mut prev_sep = false;
+    for c in base.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !out.is_empty() && !prev_sep {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn matches_app_id_exact(entry: &AppEntry, needle_lower: &str) -> bool {
+    let base = desktop_base(&entry.id).to_lowercase();
+    base == needle_lower
+        || entry.id.to_lowercase() == needle_lower
         || entry
             .wm_class
             .as_deref()
-            .is_some_and(|w| w.to_lowercase() == needle)
+            .is_some_and(|w| w.to_lowercase() == needle_lower)
         || entry
             .flatpak_id
             .as_deref()
-            .is_some_and(|f| f.to_lowercase() == needle)
+            .is_some_and(|f| f.to_lowercase() == needle_lower)
 }
 
-/// Whether a Wayland `app_id` belongs to this desktop entry (taskbar / notify Open).
-pub fn entry_matches_app_id(entry: &AppEntry, app_id: &str) -> bool {
-    let needle = app_id.trim().to_lowercase();
-    !needle.is_empty() && matches_app_id(entry, &needle)
+fn matches_app_id_normalized(entry: &AppEntry, needle_norm: &str) -> bool {
+    if needle_norm.is_empty() {
+        return false;
+    }
+    normalize_app_token(desktop_base(&entry.id)) == needle_norm
+        || normalize_app_token(&entry.id) == needle_norm
+        || entry
+            .wm_class
+            .as_deref()
+            .is_some_and(|w| normalize_app_token(w) == needle_norm)
+        || entry
+            .flatpak_id
+            .as_deref()
+            .is_some_and(|f| normalize_app_token(f) == needle_norm)
+}
+
+fn matches_app_name_normalized(entry: &AppEntry, needle_norm: &str) -> bool {
+    !needle_norm.is_empty() && normalize_app_token(&entry.name) == needle_norm
+}
+
+fn unique_find<F>(apps: &[AppEntry], pred: F) -> Option<&AppEntry>
+where
+    F: Fn(&AppEntry) -> bool,
+{
+    let mut found = None;
+    for entry in apps {
+        if pred(entry) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(entry);
+        }
+    }
+    found
+}
+
+/// First identity token used as a last-resort grouping key (`steam_app_…` →
+/// `steam`, `Minecraft* 1.21.1` → `minecraft`). Reverse-DNS ids use the last
+/// segment. Tokens shorter than 5 characters are ignored.
+fn window_stem(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.starts_with("steam_app_") || lower == "steam_proton" {
+        return Some("steam".into());
+    }
+    let norm = normalize_app_token(raw);
+    let parts: Vec<&str> = norm.split('-').filter(|p| !p.is_empty()).collect();
+    let candidate = match parts.first().copied() {
+        Some("com" | "org" | "net" | "io" | "app") => parts.last().copied(),
+        other => other,
+    }?;
+    if candidate.len() < 5 || candidate.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+fn entry_has_stem(entry: &AppEntry, stem: &str) -> bool {
+    let mut keys = vec![
+        normalize_app_token(desktop_base(&entry.id)),
+        normalize_app_token(&entry.name),
+    ];
+    if let Some(wm) = entry.wm_class.as_deref() {
+        keys.push(normalize_app_token(wm));
+    }
+    if let Some(flatpak) = entry.flatpak_id.as_deref() {
+        keys.push(normalize_app_token(flatpak));
+    }
+    keys.iter()
+        .any(|key| key == stem || key.split('-').next().is_some_and(|first| first == stem))
+}
+
+fn find_matching_entry<'a>(apps: &'a [AppEntry], needle: &str) -> Option<&'a AppEntry> {
+    let trimmed = needle.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if let Some(entry) = apps.iter().find(|e| matches_app_id_exact(e, &lower)) {
+        return Some(entry);
+    }
+    let norm = normalize_app_token(trimmed);
+    if let Some(entry) = apps.iter().find(|e| matches_app_id_normalized(e, &norm)) {
+        return Some(entry);
+    }
+    unique_find(apps, |e| matches_app_name_normalized(e, &norm))
+}
+
+fn find_by_stem<'a>(apps: &'a [AppEntry], raw: &str) -> Option<&'a AppEntry> {
+    let stem = window_stem(raw)?;
+    unique_find(apps, |e| entry_has_stem(e, &stem))
+}
+
+/// Find the installed app for a running window inside an already-loaded index.
+pub fn find_app_for_window<'a>(
+    apps: &'a [AppEntry],
+    app_id: Option<&str>,
+    title: &str,
+) -> Option<&'a AppEntry> {
+    if let Some(id) = app_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(entry) = find_matching_entry(apps, id)
+    {
+        return Some(entry);
+    }
+    let title = title.trim();
+    if !title.is_empty()
+        && let Some(entry) = find_matching_entry(apps, title)
+    {
+        return Some(entry);
+    }
+    if let Some(id) = app_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(entry) = find_by_stem(apps, id)
+    {
+        return Some(entry);
+    }
+    if !title.is_empty() {
+        return find_by_stem(apps, title);
+    }
+    None
+}
+
+fn steam_game_desktop_id(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let id = lower.strip_prefix("steam_app_")?;
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("steam_app_{id}.desktop"))
+    } else {
+        None
+    }
+}
+
+/// Whether a running window belongs to `entry` (class, display name, or title).
+pub fn window_belongs_to_entry(entry: &AppEntry, app_id: Option<&str>, title: &str) -> bool {
+    resolve_entry_for_window(app_id, title)
+        .is_some_and(|found| found.id.eq_ignore_ascii_case(&entry.id))
 }
 
 /// Desktop-file id variants to try with `DesktopAppInfo::new`.
@@ -595,8 +804,9 @@ pub fn resolve_entry_for_id(id: &str) -> Option<AppEntry> {
     if needle.is_empty() {
         return None;
     }
-    if let Some(entry) = list_apps().into_iter().find(|e| matches_app_id(e, &needle)) {
-        return Some(entry);
+    let apps = list_apps();
+    if let Some(entry) = find_matching_entry(&apps, id) {
+        return Some(entry.clone());
     }
     for candidate in desktop_id_candidates(id) {
         if let Some(entry) = entry_from_desktop_candidate(&candidate) {
@@ -604,11 +814,8 @@ pub fn resolve_entry_for_id(id: &str) -> Option<AppEntry> {
         }
     }
     for alias in app_id_launch_aliases(&needle) {
-        if let Some(entry) = list_apps()
-            .into_iter()
-            .find(|e| matches_app_id(e, &alias.to_lowercase()))
-        {
-            return Some(entry);
+        if let Some(entry) = find_matching_entry(&apps, &alias) {
+            return Some(entry.clone());
         }
         for candidate in desktop_id_candidates(&alias) {
             if let Some(entry) = entry_from_desktop_candidate(&candidate) {
@@ -697,4 +904,112 @@ pub fn steam_big_picture_command() -> Option<String> {
         return Some("steam -gamepadui".to_string());
     }
     metis_gaming::flatpak_steam_launch_command("-gamepadui")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, name: &str, wm: Option<&str>) -> AppEntry {
+        AppEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            exec: vec!["true".into()],
+            icon: None,
+            keywords: Vec::new(),
+            wm_class: wm.map(str::to_string),
+            flatpak_id: None,
+            categories: Vec::new(),
+        }
+    }
+
+    fn sample_apps() -> Vec<AppEntry> {
+        vec![
+            entry("github-desktop.desktop", "GitHub Desktop", None),
+            entry("cursor.desktop", "Grok Build", Some("Cursor")),
+            entry(
+                "minecraft-launcher.desktop",
+                "Minecraft Launcher",
+                Some("minecraft-launcher"),
+            ),
+            entry(
+                "google-chrome.desktop",
+                "Google Chrome",
+                Some("google-chrome"),
+            ),
+            entry("steam.desktop", "Steam", None),
+            entry("org.gnome.Calculator.desktop", "Calculator", None),
+        ]
+    }
+
+    #[test]
+    fn github_desktop_class_matches_desktop_id() {
+        let apps = sample_apps();
+        let hit = find_app_for_window(&apps, Some("GitHub Desktop"), "GitHub Desktop")
+            .expect("GitHub Desktop window should resolve");
+        assert_eq!(hit.id, "github-desktop.desktop");
+    }
+
+    #[test]
+    fn cursor_and_chrome_still_match_basename_and_wm_class() {
+        let apps = sample_apps();
+        assert_eq!(
+            find_app_for_window(&apps, Some("cursor"), "").map(|e| e.id.as_str()),
+            Some("cursor.desktop")
+        );
+        assert_eq!(
+            find_app_for_window(&apps, Some("google-chrome"), "").map(|e| e.id.as_str()),
+            Some("google-chrome.desktop")
+        );
+        assert_eq!(
+            find_app_for_window(&apps, Some("Minecraft-launcher"), "").map(|e| e.id.as_str()),
+            Some("minecraft-launcher.desktop")
+        );
+    }
+
+    #[test]
+    fn title_resolves_when_class_is_missing() {
+        let apps = sample_apps();
+        let hit = find_app_for_window(&apps, None, "GitHub Desktop")
+            .expect("title should resolve GitHub Desktop");
+        assert_eq!(hit.id, "github-desktop.desktop");
+    }
+
+    #[test]
+    fn steam_game_and_minecraft_windows_group_with_launcher() {
+        let apps = sample_apps();
+        assert_eq!(
+            find_app_for_window(&apps, Some("steam_app_1174180"), "Red Dead Redemption 2")
+                .map(|e| e.id.as_str()),
+            Some("steam.desktop")
+        );
+        assert_eq!(
+            find_app_for_window(
+                &apps,
+                Some("Minecraft* 1.21.1"),
+                "Minecraft: NeoForge Loading..."
+            )
+            .map(|e| e.id.as_str()),
+            Some("minecraft-launcher.desktop")
+        );
+    }
+
+    #[test]
+    fn reverse_dns_calculator_still_matches() {
+        let apps = sample_apps();
+        assert_eq!(
+            find_app_for_window(&apps, Some("org.gnome.Calculator"), "Calculator")
+                .map(|e| e.id.as_str()),
+            Some("org.gnome.Calculator.desktop")
+        );
+    }
+
+    #[test]
+    fn normalize_treats_spaces_and_hyphens_as_the_same() {
+        assert_eq!(normalize_app_token("GitHub Desktop"), "github-desktop");
+        assert_eq!(
+            normalize_app_token("github-desktop.desktop"),
+            "github-desktop"
+        );
+    }
 }

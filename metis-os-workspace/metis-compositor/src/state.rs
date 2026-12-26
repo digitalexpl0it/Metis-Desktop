@@ -218,6 +218,9 @@ pub struct MetisState {
     /// dock entry down if the window stays unmapped past the grace period. Keyed by
     /// window id → the instant the unmap was observed.
     pub(crate) x11_pending_withdraw: std::collections::HashMap<u32, std::time::Instant>,
+    /// Recently destroyed X11 identities (`pid`, `app_id`, when) so a replacement
+    /// splash with an empty `WM_CLASS` can keep the launcher's dock icon.
+    pub(crate) x11_recent_identities: Vec<(Option<u32>, String, std::time::Instant)>,
     /// Persisted per-app floating geometry, so apps reopen where they were left.
     pub window_state: crate::window_state::WindowStateStore,
     /// Crash-recovery snapshot + pending restore slots (maturity M1).
@@ -609,6 +612,7 @@ impl MetisState {
             minimize_genie_fx: std::collections::HashMap::new(),
             workspace_slide_fx: std::collections::HashMap::new(),
             x11_pending_withdraw: std::collections::HashMap::new(),
+            x11_recent_identities: Vec::new(),
             window_state: crate::window_state::WindowStateStore::load(),
             session_restore: crate::session_restore::SessionRestoreRuntime::new(),
             pending_session_restore_chrome: std::collections::HashMap::new(),
@@ -1163,13 +1167,13 @@ impl MetisState {
                     t
                 }
             };
-            let app_id = {
-                let class = x11.class();
-                if class.trim().is_empty() {
-                    None
-                } else {
-                    Some(class)
-                }
+            let class = x11.class();
+            let app_id = if !class.trim().is_empty() {
+                Some(class)
+            } else if !x11.instance().trim().is_empty() {
+                Some(x11.instance())
+            } else {
+                record.app_id.clone()
             };
             return (title, app_id);
         }

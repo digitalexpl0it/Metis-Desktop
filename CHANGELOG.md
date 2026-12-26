@@ -123,6 +123,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- **Edge-bar dock icons for apps that already show in the Metis menu.** The
+  dock now matches a running window by desktop id, `StartupWMClass`, display
+  name, and title (spaces and hyphens count as the same separator), so apps
+  such as GitHub Desktop keep their launcher icon instead of a generic glyph.
+  Dock, Task View, and window peeks paint icons with the same loader as the
+  menu, including absolute `Icon=` paths.
+- **Minecraft Launcher dock icon and pin.** The launcher maps a named window,
+  then replaces it with a splash that has an empty class and title. The dock
+  kept the first icon for a moment, then fell back to a broken glyph, and
+  **Pin to taskbar** disappeared. The surviving window now keeps the launcher
+  identity so the creeper icon stays and the app can be pinned.
 - **Login screen Bluetooth and Wi-Fi menus.** The Bluetooth switch now
   shows the adapter’s real power state, the menus stay compact, and the
   Wi-Fi list no longer jumps when a network is clicked.

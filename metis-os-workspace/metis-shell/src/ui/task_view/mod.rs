@@ -511,8 +511,8 @@ fn build_app_card(
     // stay non-targeting so most of the chrome still activates the card.
     header.set_can_target(true);
 
-    let icon = gtk::Image::from_gicon(&applications::resolve_icon_for_app_id(w.app_id.as_deref()));
-    icon.set_pixel_size(16);
+    let icon = gtk::Image::new();
+    applications::paint_window_icon(&icon, w.app_id.as_deref(), &w.title, 16);
     icon.set_can_target(false);
     header.append(&icon);
 
@@ -778,8 +778,8 @@ fn build_drag_preview(title: &str, app_id: Option<&str>, thumb: Option<&gdk::Tex
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     header.add_css_class("metis-task-view-drag-preview-header");
-    let icon = gtk::Image::from_gicon(&applications::resolve_icon_for_app_id(app_id));
-    icon.set_pixel_size(14);
+    let icon = gtk::Image::new();
+    applications::paint_window_icon(&icon, app_id, title, 14);
     header.append(&icon);
     let label = gtk::Label::new(Some(title));
     label.add_css_class("metis-task-view-drag-preview-title");
@@ -801,8 +801,8 @@ fn build_drag_preview(title: &str, app_id: Option<&str>, thumb: Option<&gdk::Tex
         pic.set_vexpand(true);
         preview.append(&pic);
     } else {
-        let big = gtk::Image::from_gicon(&applications::resolve_icon_for_app_id(app_id));
-        big.set_pixel_size(40);
+        let big = gtk::Image::new();
+        applications::paint_window_icon(&big, app_id, title, 40);
         big.set_halign(gtk::Align::Center);
         big.set_valign(gtk::Align::Center);
         big.set_hexpand(true);

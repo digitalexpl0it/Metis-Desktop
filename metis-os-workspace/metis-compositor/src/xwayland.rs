@@ -89,6 +89,59 @@ pub(crate) fn x11_defer_game_rule_fullscreen(app_id: Option<&str>) -> bool {
     id.starts_with("steam_app_") || id.contains("proton") || id.contains(".exe")
 }
 
+/// How long a destroyed X11 window's class stays available for a replacement
+/// splash that maps with an empty `WM_CLASS` (Minecraft Launcher, …).
+const X11_IDENTITY_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Pick an `app_id` for an X11 window whose `WM_CLASS` is empty.
+///
+/// Launchers often map a named window, then replace it with a splash that
+/// reports no class and no title. Prefer another live window of the same pid,
+/// then a class remembered from a just-destroyed window of that pid, then the
+/// focused X11 window when the new surface also has no real title.
+pub(crate) fn inherit_x11_app_id(
+    class: &str,
+    instance: &str,
+    pid: Option<u32>,
+    title: &str,
+    live: &[(Option<u32>, Option<&str>)],
+    recent: &[(Option<u32>, &str)],
+    focused_app_id: Option<&str>,
+) -> Option<String> {
+    let class = class.trim();
+    if !class.is_empty() {
+        return Some(class.to_string());
+    }
+    let instance = instance.trim();
+    if !instance.is_empty() {
+        return Some(instance.to_string());
+    }
+    if let Some(pid) = pid {
+        if let Some(id) = live.iter().find_map(|(live_pid, app_id)| {
+            (*live_pid == Some(pid))
+                .then_some(*app_id)
+                .flatten()
+                .filter(|id| !id.is_empty())
+        }) {
+            return Some(id.to_string());
+        }
+        if let Some(id) = recent.iter().rev().find_map(|(recent_pid, app_id)| {
+            (*recent_pid == Some(pid) && !app_id.is_empty()).then_some(*app_id)
+        }) {
+            return Some(id.to_string());
+        }
+    }
+    let title = title.trim();
+    let anonymous = title.is_empty() || title.eq_ignore_ascii_case("Application");
+    if anonymous {
+        return focused_app_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+    }
+    None
+}
+
 /// `title` catches embedded store UIs (REDlauncher, etc.) that still report a
 /// `steam_app_*` WM_CLASS.
 pub(crate) fn x11_is_game_launcher(app_id: Option<&str>, title: Option<&str>) -> bool {
@@ -118,6 +171,71 @@ pub(crate) fn x11_is_game_launcher(app_id: Option<&str>, title: Option<&str>) ->
 }
 
 impl MetisState {
+    /// Resolve the dock/IPC `app_id` for an X11 window, inheriting a sibling
+    /// class when `WM_CLASS` is empty.
+    fn resolve_x11_app_id(&self, window: &X11Surface, title: &str) -> Option<String> {
+        let now = std::time::Instant::now();
+        let live: Vec<(Option<u32>, Option<String>)> = self
+            .windows
+            .ids()
+            .into_iter()
+            .filter_map(|id| {
+                let record = self.windows.get(id)?;
+                let x11 = record.x11()?;
+                Some((x11.pid(), record.app_id.clone()))
+            })
+            .collect();
+        let live_refs: Vec<(Option<u32>, Option<&str>)> = live
+            .iter()
+            .map(|(pid, app_id)| (*pid, app_id.as_deref()))
+            .collect();
+        let recent: Vec<(Option<u32>, &str)> = self
+            .x11_recent_identities
+            .iter()
+            .filter(|(_, _, at)| now.duration_since(*at) <= X11_IDENTITY_TTL)
+            .map(|(pid, app_id, _)| (*pid, app_id.as_str()))
+            .collect();
+        let focused_app_id = self.focused_window_id().and_then(|id| {
+            self.windows
+                .get(id)
+                .filter(|record| record.is_x11)
+                .and_then(|record| record.app_id.clone())
+        });
+        inherit_x11_app_id(
+            &window.class(),
+            &window.instance(),
+            window.pid(),
+            title,
+            &live_refs,
+            &recent,
+            focused_app_id.as_deref(),
+        )
+    }
+
+    fn remember_x11_identity(&mut self, id: u32, window: &X11Surface) {
+        let Some(app_id) = self
+            .windows
+            .get(id)
+            .and_then(|record| record.app_id.clone())
+            .filter(|app_id| !app_id.trim().is_empty())
+        else {
+            let class = window.class();
+            if class.trim().is_empty() {
+                return;
+            }
+            self.push_x11_identity(window.pid(), class);
+            return;
+        };
+        self.push_x11_identity(window.pid(), app_id);
+    }
+
+    fn push_x11_identity(&mut self, pid: Option<u32>, app_id: String) {
+        let now = std::time::Instant::now();
+        self.x11_recent_identities
+            .retain(|(_, _, at)| now.duration_since(*at) <= X11_IDENTITY_TTL);
+        self.x11_recent_identities.push((pid, app_id, now));
+    }
+
     /// Bring an XWayland toplevel under full Metis management: register it in the
     /// shared window registry, give it a Metis server-side titlebar, place it as a
     /// bar-aware floating window, and announce it to the shell (dock/IPC). X11
@@ -173,7 +291,12 @@ impl MetisState {
                 .set_workspace(existing, self.active_workspace_for(&key));
             self.apply_window_rect(existing);
             if !was_ready && let Some(record) = self.windows.get(existing).cloned() {
-                let (title, app_id) = self.read_window_metadata(&record);
+                let (title, mut app_id) = self.read_window_metadata(&record);
+                if app_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                    app_id = self.resolve_x11_app_id(&window, &title);
+                }
+                self.windows
+                    .set_metadata(existing, title.clone(), app_id.clone());
                 let suggested_rect = self.windows.target_rect(existing).unwrap_or(PixelRect {
                     x: 0,
                     y: 0,
@@ -209,14 +332,7 @@ impl MetisState {
                 t
             }
         };
-        let app_id = {
-            let class = window.class();
-            if class.trim().is_empty() {
-                None
-            } else {
-                Some(class)
-            }
-        };
+        let app_id = self.resolve_x11_app_id(&window, &title);
 
         let id = self
             .windows
@@ -563,6 +679,7 @@ impl MetisState {
         let Some(record) = self.windows.get(id).cloned() else {
             return;
         };
+        self.remember_x11_identity(id, window);
         self.space.unmap_elem(&record.window);
         self.x11_pending_withdraw
             .entry(id)
@@ -635,6 +752,7 @@ impl MetisState {
             return;
         };
         tracing::info!(id, x11_window = window.window_id(), "x11: window destroyed");
+        self.remember_x11_identity(id, window);
         self.x11_pending_withdraw.remove(&id);
         let ready = self.windows.is_ready(id);
         self.drop_window_fullscreen(id);
@@ -1607,5 +1725,64 @@ mod borderless_intent_tests {
         assert!(!x11_defer_game_rule_fullscreen(Some("HytaleClient")));
         assert!(!x11_defer_game_rule_fullscreen(Some("steam")));
         assert!(!x11_defer_game_rule_fullscreen(None));
+    }
+
+    #[test]
+    fn empty_class_inherits_live_sibling_of_same_pid() {
+        let live = [(Some(42), Some("Minecraft-launcher"))];
+        assert_eq!(
+            inherit_x11_app_id("", "", Some(42), "Application", &live, &[], None).as_deref(),
+            Some("Minecraft-launcher")
+        );
+    }
+
+    #[test]
+    fn empty_class_inherits_recent_destroyed_pid() {
+        let recent = [(Some(7), "Minecraft-launcher")];
+        assert_eq!(
+            inherit_x11_app_id("", "", Some(7), "", &[], &recent, None).as_deref(),
+            Some("Minecraft-launcher")
+        );
+    }
+
+    #[test]
+    fn named_class_is_kept() {
+        assert_eq!(
+            inherit_x11_app_id("Minecraft-launcher", "", Some(1), "", &[], &[], None).as_deref(),
+            Some("Minecraft-launcher")
+        );
+    }
+
+    #[test]
+    fn empty_class_inherits_focused_x11_window() {
+        assert_eq!(
+            inherit_x11_app_id(
+                "",
+                "",
+                Some(99),
+                "Application",
+                &[],
+                &[],
+                Some("Minecraft-launcher")
+            )
+            .as_deref(),
+            Some("Minecraft-launcher")
+        );
+    }
+
+    #[test]
+    fn titled_empty_class_does_not_steal_focused_identity() {
+        assert_eq!(
+            inherit_x11_app_id(
+                "",
+                "",
+                Some(99),
+                "Preferences",
+                &[],
+                &[],
+                Some("google-chrome")
+            ),
+            None
+        );
     }
 }

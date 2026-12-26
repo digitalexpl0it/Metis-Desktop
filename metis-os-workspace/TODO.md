@@ -675,6 +675,12 @@ Phase 3 per-output bars + per-output workspaces.
       stream into a snapshot, seeded by `list_windows()` with a slow reconcile
 - [x] Per-app grouping — windows grouped by resolved app identity (desktop id /
       `StartupWMClass`, case-insensitive `app_id` match, fallback icon)
+- [x] Dock icons follow the menu — running windows also match display name,
+      normalized class (`GitHub Desktop` → `github-desktop`), and title, and
+      the dock paints with the same icon loader as the launcher (2026-12-26)
+- [x] Empty-class X11 splash windows inherit the launcher identity so the dock
+      icon stays and **Pin to taskbar** remains available (Minecraft Launcher,
+      2026-12-26)
 - [x] Running indicator dot + focus highlight; minimized apps dimmed
 - [x] Click — toggle focus/minimize (single window), window picker popover
       (multi-window), launch (pinned-but-not-running)
@@ -1025,6 +1031,9 @@ need `--device=all` (or equivalent overrides), not a compositor gamepad driver.
       (`matches_app_id`) match a running window's `app_id` against it in addition
       to the desktop-id basename and `StartupWMClass` — so Flatpak windows
       reporting their reverse-DNS Flatpak id group and icon correctly (2026-07-03).
+      2026-12-26: matching also accepts the desktop display name and treats
+      spaces / hyphens as the same separator, and the dock paints icons through
+      the menu loader so FileIcon paths stay visible.
 
 ### B. Portal completeness for sandboxed apps
 
