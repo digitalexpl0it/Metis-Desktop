@@ -128,6 +128,7 @@ rustPlatform.buildRustPackage rec {
     "-p" "metis-secretsd"
     "-p" "metis-indexd"
     "-p" "pam-metis"
+    "-p" "metis-authctl"
   ];
 
   doCheck = false;
@@ -156,7 +157,8 @@ rustPlatform.buildRustPackage rec {
     substituteInPlace "$out/share/metis/dbus-1/services/org.freedesktop.secrets.service" \
       --replace-fail "Exec=/usr/bin/metis-secretsd" "Exec=$out/bin/metis-secretsd"
     substituteInPlace "$out/share/polkit-1/actions/org.metis.policy" \
-      --replace-fail "/usr/bin/metis-remote" "$out/bin/metis-remote"
+      --replace-fail "/usr/bin/metis-remote" "$out/bin/metis-remote" \
+      --replace-fail "/usr/bin/metis-authctl" "$out/bin/metis-authctl"
     substituteInPlace "$out/bin/metis-session" \
       --replace-fail ": # metis-share-dirs" "metis_prepend_data_dir \"$out/share/metis\""
   '';

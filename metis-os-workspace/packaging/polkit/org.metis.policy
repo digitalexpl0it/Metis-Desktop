@@ -176,7 +176,7 @@
     <message>Authentication is required to change a user's display name</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
-      <allow_inactive>auth_admin</auth_inactive>
+      <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-remote</annotate>
@@ -291,5 +291,127 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-remote</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">pk-datetime-set-time</annotate>
+  </action>
+
+  <!-- Phase 27: sign-in (Settings -> Sign-in & Identity, metis-authctl).
+       Never auth_admin_keep: each change to how people sign in is confirmed. -->
+  <action id="org.metis.auth.configure">
+    <description>Change how people sign in to this computer</description>
+    <message>Authentication is required to change sign-in for the login screen</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">apply</annotate>
+  </action>
+
+  <action id="org.metis.auth.rollback">
+    <description>Undo a sign-in change</description>
+    <message>Authentication is required to restore the previous sign-in settings</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">rollback</annotate>
+  </action>
+
+  <action id="org.metis.auth.list-links">
+    <description>View accounts linked to a work or school identity</description>
+    <message>Authentication is required to view linked work or school accounts</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">links</annotate>
+  </action>
+
+  <action id="org.metis.auth.manage-links">
+    <description>Link a local account to a work or school identity</description>
+    <message>Authentication is required to link an account to a work or school identity</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">link</annotate>
+  </action>
+
+  <action id="org.metis.auth.manage-links.unlink">
+    <description>Unlink a local account from its work or school identity</description>
+    <message>Authentication is required to unlink an account from its work or school identity</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">unlink</annotate>
+  </action>
+
+  <action id="org.metis.auth.my-link">
+    <description>View your linked work or school account</description>
+    <message>Authentication is required to view your linked work or school account</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">my-link</annotate>
+  </action>
+
+  <action id="org.metis.auth.link-self">
+    <description>Link your local account to a work or school identity</description>
+    <message>Authentication is required to link your account to a work or school identity</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">link-self</annotate>
+  </action>
+
+  <action id="org.metis.auth.unlink-self">
+    <description>Unlink your local account from its work or school identity</description>
+    <message>Authentication is required to unlink your account from its work or school identity</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">unlink-self</annotate>
+  </action>
+
+  <action id="org.metis.auth.greeter-background">
+    <description>Change the login screen background</description>
+    <message>Authentication is required to change the login screen background</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">greeter-background</annotate>
+  </action>
+
+  <action id="org.metis.auth.login-screen">
+    <description>Change the login screen</description>
+    <message>Authentication is required to install, set up or switch the login screen</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/metis-authctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">login-screen</annotate>
   </action>
 </policyconfig>

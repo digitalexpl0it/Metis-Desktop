@@ -31,6 +31,32 @@ in
         needs `hardware.nvidia` configured separately.
       '';
     };
+
+    greeter.signIn = {
+      mode = lib.mkOption {
+        type = lib.types.enum [
+          "local"
+          "local-idp"
+          "idp"
+        ];
+        default = "local";
+        description = ''
+          How the Metis login screen (PAM service `metis-greeter`) signs people
+          in: `local` passwords only, `local-idp` (the greeter offers both), or
+          `idp` (work or school account only; TTY / SSH logins keep their own
+          stacks). The identity provider itself is configured in
+          /etc/metis/auth.json (Settings → Sign-in & Identity, or
+          `metis-authctl idp set`); `metis-authctl` prints the matching values
+          for this option on NixOS. Point greetd at the service with
+          `services.greetd.settings.general.service = "metis-greeter"`.
+        '';
+      };
+      idp = lib.mkOption {
+        type = lib.types.strMatching "[a-z][a-z0-9_-]{0,31}";
+        default = "okta";
+        description = "Entry under `idps` in /etc/metis/auth.json used by `pam_metis`.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -60,6 +86,33 @@ in
     # Lock screen + Metis Remote login. NixOS builds the standard unix auth
     # stack; fprintd / U2F follow security.pam.services.metis.{fprintAuth,u2fAuth}.
     security.pam.services.metis = { };
+
+    # Login screen. `local-idp` is a jump rule, never `sufficient`: choosing
+    # the local password makes pam_metis return PAM_IGNORE and pam_unix runs;
+    # a failed IdP sign-in ends the attempt.
+    security.pam.services.metis-greeter = lib.mkMerge [
+      {
+        # Unlock an existing GNOME login keyring at greetd sign-in, same as GDM.
+        # Without it Chrome cannot read the key that encrypts saved logins.
+        enableGnomeKeyring = true;
+      }
+      (lib.mkIf (cfg.greeter.signIn.mode != "local") {
+        rules.auth.metis = {
+          order = config.security.pam.services.metis-greeter.rules.auth.unix.order - 10;
+          control =
+            if cfg.greeter.signIn.mode == "idp" then
+              "required"
+            else
+              "[success=done ignore=ignore authinfo_unavail=ignore default=die]";
+          modulePath = "${cfg.package}/lib/security/pam_metis.so";
+          args = [
+            "ui=metis"
+            "idp=${cfg.greeter.signIn.idp}"
+          ];
+        };
+      })
+      (lib.mkIf (cfg.greeter.signIn.mode == "idp") { unixAuth = false; })
+    ];
 
     hardware.graphics.enable = lib.mkDefault true;
     hardware.graphics.extraPackages = lib.mkIf cfg.hardwareVideoEncode [ pkgs.intel-media-driver ];

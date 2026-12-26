@@ -9,6 +9,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- **Settings → Background → Login screen.** Choose the greetd login-screen
+  background the same way as the lock screen: Metis default, a snapshot of
+  the desktop background, a picture, a solid colour, or a gradient. Apply
+  asks for an administrator password, copies the picture to
+  `/var/lib/metis/greeter`, and writes `/etc/metis/greeter.json`. Also
+  available as `metis-authctl greeter-background --stdin`.
+- **Settings → Sign-in & Identity → Metis login screen.** Detects greetd,
+  `cage` and `metis-greeter`, installs the missing packages, sets greetd up for
+  the Metis login screen and switches to it with one toggle; turning it off
+  brings back the previous display manager (GDM, SDDM, …) at the next boot.
+  Also available as `metis-authctl login-screen [status|install|setup|on|off]`
+  (rescue from a TTY: `sudo metis-authctl login-screen off`).
 - **Login screen preview (`metis-greeter`).** A greetd greeter with wallpaper,
   clock, user picker, multi-prompt PAM conversation and power buttons; try it
   with `metis-greeter --demo` (no greetd needed). Not installed or enabled by
@@ -28,13 +40,128 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   in `docs/OKTA_SETUP.md`. New `allowed_groups` / `groups_claim` IdP settings.
 - **`metis-auth --example pam_login`:** run one PAM login from a terminal to try
   `pam_metis` against a real tenant under `pam_wrapper`, without root.
+- **Settings → Sign-in & Identity (preview).** Choose how people sign in on
+  the Metis login screen: local passwords, local password or organisation
+  account (Okta / OpenID Connect), or organisation account only. Includes the
+  identity-provider form with live checks, **Test sign-in** (QR code and
+  code, writes nothing), linked accounts, and an **Unsaved changes** bar
+  with Discard and Apply (summary, backup and Undo).
+  `run-metis.sh --install-session` now installs `metis-authctl`. IdP-only mode asks for a break-glass confirmation and is refused
+  when nobody could sign in.
+- **`metis-authctl`.** Root helper (via `pkexec` from Settings, or `sudo` over
+  SSH) that writes `/etc/metis/auth.json`, the `metis-greeter` PAM stack and,
+  on request, greetd's PAM service, with backups, rollback and `--dry-run`;
+  also `status`, `test`, `link` / `unlink`. New polkit actions
+  `org.metis.auth.configure`, `.rollback`, `.list-links`, `.manage-links`.
+- **Login screen method picker.** With local + IdP sign-in the login card
+  shows icon buttons to switch between Password (key) and Okta (your logo via
+  `icon` in `auth.json`, set in Settings → Advanced or `metis-authctl idp set
+  --icon`); the Okta path slides out a panel with Okta's own sign-in page
+  (WebKitGTK 6, private session, locked to the Okta hosts), so users pick a
+  factor and approve with Okta Verify right on the login screen. **Use another
+  device** shows the QR code, URL and code instead; countdown, Cancel and
+  **Use password instead** stay. Turn the page off with `"idp_web_view": false`
+  in `/etc/metis/greeter.json`. `metis-greeter --demo` now scripts both paths.
+  Building the greeter needs `libwebkitgtk-6.0-dev` (Ubuntu) / `webkitgtk-6.0`
+  (Arch) unless built with `--no-default-features`.
+- **NixOS:** `programs.metis.greeter.signIn.mode` (`local` / `local-idp` /
+  `idp`) and `.idp` generate the `metis-greeter` PAM service.
 
 ### Changed
 
+- **Login screen Okta sign-in.** Picking a linked account and Okta opens
+  Okta's own page with that account already filled in. Okta asks for MFA
+  (and a password only if the Okta policy requires one). Metis does not
+  send the login-card password to Okta. The previous "activate a device"
+  step is gone from the login screen; **Use another device** still uses
+  the device-code grant. Register `com.metis.greeter:/callback` as a
+  sign-in redirect URI on the Okta app.
 - **One PAM engine (`metis-auth`).** The lock screen, Metis Remote sign-in and
   the secrets vault now share a single PAM module instead of two copied
   bindings. No change in behaviour. It also defines the `METIS-AUTH/1` prompts
   that the upcoming Okta / Entra sign-in will use.
+- **`pam_metis` method choice.** When `auth.json` `methods` lists both `local`
+  and the IdP, the module asks which to use and returns `PAM_IGNORE` for the
+  local password. A file without `methods` still means IdP only.
+- **Packages install `/etc/pam.d/metis-greeter`** (local passwords) as a
+  conffile / `backup=` entry, and the greetd example points at it.
+- **Login screen method buttons.** Password and Okta are shorter icon
+  buttons, still the same height as each other.
+- **Login screen contrast and handoff.** Sign-in buttons use dark text on the
+  bright cyan accent, and a successful sign-in fades the greeter to black
+  before the desktop starts on a blank console.
+
+### Added
+
+- **Users → Work or school account.** The signed-in user can link or unlink
+  their own Okta / OIDC identity after a browser sign-in. The helper
+  re-verifies the ID token and binds only that user's account. PolicyKit
+  asks for the user's password (`auth_self`), not an administrator password.
+  `policy.allow_self_link` (default true) can turn this off.
+
+### Changed
+
+- **Users → Work or school account.** The card shows the identity provider,
+  local account, provider identity, and whether the login screen can use
+  that account. Unlink sits on the account row.
+
+### Fixed
+
+- **Login screen pointer over the Okta page.** The page cursor is hidden so
+  only the 24 px login pointer is drawn. A second, larger faint cursor no
+  longer sits under it or flickers.
+- **Okta username on the login screen.** When the linked email is known, the
+  sign-in page fills the username field and continues if that field already
+  holds the same account, so Okta can go straight to MFA.
+- **From-source installs could not enable organisation sign-in.**
+  `run-metis.sh --install-session` now builds `pam-metis` and installs
+  `pam_metis.so` into the distro PAM module directory. Without that file,
+  Settings refused **Local password or organisation account**.
+- **Test sign-in → Link to a local account.** The Link sheet opened and then
+  closed immediately, so Settings looked frozen. **Open in browser** also
+  launches the Okta page only once per test.
+- **Linking an account asked for the administrator password twice.** The
+  write and the following list were separate privileged helpers. Settings now
+  updates the list from the link that just succeeded, and Test sign-in uses
+  those linked accounts when they are already on the page.
+- **Settings → Sign-in & Identity could not save Okta.** Apply wrote
+  `/etc/metis/auth.json`, then Settings treated the helper reply as a failure
+  (`metis-authctl exited with exit status: 0`) because it expected a different
+  JSON shape. Apply now reports success after a real save.
+- **Login screen wallpaper from Settings.** Applying a desktop snapshot copied
+  the picture, but the greeter could not open `/var/lib/metis/greeter` because
+  `/var/lib/metis` was created private (`0700`). The state directory is now
+  traversable (`0755`); account links and backups stay in `auth/` (`0700`).
+  Settings → Background → Login screen also pads the **Applied** status line.
+- **Login screen avatar size.** The account picture was drawn at the photo’s
+  full size and hid the computer name. It is now a small circle above the
+  hostname.
+- **Login screen avatar and user-list pointer.** The login card shows the
+  same picture as the Metis desktop and GDM (`~/.face`, `~/.face.icon`, or
+  the AccountsService icon) and updates it when you pick another user. The
+  24 px pointer also stays in place while the user list is open.
+- **Login screen fields follow the Metis theme.** The user dropdown and
+  password box were still painted with GTK’s default dark gray. They now use
+  the same raised surface, border, and text colours as the rest of Metis,
+  including the open user list.
+- **Login screen pointer, power-button hover, and startup logs.** The greeter
+  draws a normal-size Adwaita pointer, the round reboot and shutdown buttons
+  keep a circular hover, and cage logs go to the journal instead of flashing
+  on the VT. The clock stays above the login card in a short preview window.
+  GTK 4.22 asks cage for the cursor-shape protocol, which cage 0.2.1 does not
+  provide, and the builtin fallback pointer was oversized. Run **Set up…**
+  again after updating so greetd uses the new command, and reinstall the
+  greeter.
+- **Chrome lost saved logins and bookmarks after a Metis login-screen
+  sign-in.** greetd did not unlock the GNOME login keyring, and the session
+  started an empty Metis vault in its place, so Chrome could not read the key
+  that encrypts those items. The greeter PAM stack now unlocks an existing
+  GNOME keyring, and the session keeps that keyring instead of replacing it.
+  Re-apply sign-in and reinstall the session after updating.
+- **Metis login screen crash-looped on cage 0.2.1.** The greeter asked for
+  fullscreen before its Wayland surface was mapped; Ubuntu 26.04's cage
+  aborted (`surface->initialized`) and greetd restarted until the start
+  limit. Fullscreen is requested after map, which cage 0.2.1 accepts.
 
 ## [0.1.0.36] - 2026-12-23
 

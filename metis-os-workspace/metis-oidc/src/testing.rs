@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aws_lc_rs::rand::SystemRandom;
@@ -19,6 +20,7 @@ use crate::discovery::{DEVICE_CODE_GRANT, ProviderMetadata};
 use crate::http::{HttpClient, HttpResponse};
 
 pub const ISSUER: &str = "https://example.okta.com/oauth2/default";
+pub const AUTHORIZE: &str = "https://example.okta.com/oauth2/default/v1/authorize";
 pub const DEVICE: &str = "https://example.okta.com/oauth2/default/v1/device/authorize";
 pub const TOKEN: &str = "https://example.okta.com/oauth2/default/v1/token";
 pub const JWKS: &str = "https://example.okta.com/oauth2/default/v1/keys";
@@ -30,11 +32,25 @@ pub const KID: &str = "test-key-1";
 pub type Form = Vec<(String, String)>;
 
 /// Scripted transport: each URL answers with its queued responses in order.
-#[derive(Default)]
 pub struct FakeHttp {
     routes: RefCell<HashMap<String, VecDeque<(u16, String)>>>,
     pub forms: RefCell<Vec<(String, Form)>>,
     pub gets: RefCell<Vec<String>>,
+    /// Shared with the fake greeter so the token can carry the authorize nonce.
+    pub browser_nonce: Rc<RefCell<Option<String>>>,
+    late_claims: RefCell<Option<Value>>,
+}
+
+impl Default for FakeHttp {
+    fn default() -> Self {
+        Self {
+            routes: RefCell::new(HashMap::new()),
+            forms: RefCell::new(Vec::new()),
+            gets: RefCell::new(Vec::new()),
+            browser_nonce: Rc::new(RefCell::new(None)),
+            late_claims: RefCell::new(None),
+        }
+    }
 }
 
 impl FakeHttp {
@@ -46,25 +62,55 @@ impl FakeHttp {
             .push_back((status, body.into()));
     }
 
+    /// Sign these claims when the authorization-code token request arrives.
+    pub fn push_browser_token(&self, claims: Value) {
+        *self.late_claims.borrow_mut() = Some(claims);
+    }
+
+    fn late_token(&self) -> Option<(u16, String)> {
+        let mut claims = self.late_claims.borrow_mut().take()?;
+        if let Some(nonce) = self.browser_nonce.borrow().clone() {
+            claims["nonce"] = json!(nonce);
+        }
+        let body = json!({
+            "id_token": id_token(&claims),
+            "access_token": "at-secret",
+            "token_type": "Bearer",
+        })
+        .to_string();
+        Some((200, body))
+    }
+
     /// Requests made so far (GET and POST).
     pub fn request_count(&self) -> usize {
         self.gets.borrow().len() + self.forms.borrow().len()
     }
 
     fn next(&self, url: &str) -> Result<HttpResponse, OidcError> {
-        let (status, body) = self
-            .routes
+        let (status, body) = if url == TOKEN {
+            if let Some(late) = self.late_token() {
+                late
+            } else {
+                self.pop(url)?
+            }
+        } else {
+            self.pop(url)?
+        };
+        Ok(HttpResponse {
+            status,
+            body: Zeroizing::new(body.into_bytes()),
+        })
+    }
+
+    fn pop(&self, url: &str) -> Result<(u16, String), OidcError> {
+        self.routes
             .borrow_mut()
             .get_mut(url)
             .and_then(VecDeque::pop_front)
             .ok_or_else(|| OidcError::Http {
                 url: url.to_string(),
                 message: "no scripted response".into(),
-            })?;
-        Ok(HttpResponse {
-            status,
-            body: Zeroizing::new(body.into_bytes()),
-        })
+            })
     }
 }
 
@@ -88,6 +134,7 @@ impl HttpClient for FakeHttp {
 pub fn metadata_json(issuer: &str, token: &str) -> String {
     json!({
         "issuer": issuer,
+        "authorization_endpoint": AUTHORIZE,
         "device_authorization_endpoint": DEVICE,
         "token_endpoint": token,
         "jwks_uri": JWKS,

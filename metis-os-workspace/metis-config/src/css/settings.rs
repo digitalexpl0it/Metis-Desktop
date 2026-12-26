@@ -810,6 +810,36 @@ pub fn build_settings_chrome_stylesheet(theme: &ThemeTokens) -> String {
         .metis-settings-row:hover {{ background-color: color-mix(in srgb, {raised} 70%, transparent); }}
         .metis-settings-row label {{ color: {text}; }}
         .metis-settings-row-icon {{ color: {muted}; -gtk-icon-style: symbolic; }}
+        .metis-settings-row-title {{
+            color: {text};
+            font-size: 15px;
+            font-weight: 600;
+            padding: 0;
+        }}
+        .metis-settings-idp-row {{
+            padding: 14px 16px 10px;
+            min-height: 72px;
+        }}
+        .metis-settings-idp-icon {{
+            border-radius: 999px;
+            background-color: color-mix(in srgb, {accent} 18%, {surface});
+            color: {accent};
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0;
+        }}
+        .metis-settings-idp-icon > image {{
+            margin: 11px;
+        }}
+        .metis-settings-idp-icon image {{
+            color: {accent};
+            -gtk-icon-style: symbolic;
+        }}
+        .metis-settings-idp-meta {{
+            color: {muted};
+            font-size: 13px;
+            padding: 0;
+        }}
         .metis-settings-hint {{
             color: {muted};
             font-size: 12px;
@@ -1833,6 +1863,199 @@ pub fn build_settings_chrome_stylesheet(theme: &ThemeTokens) -> String {
         .metis-font-picker-label {{
             color: {text};
         }}
+
+        /* Sign-in & Identity */
+        .metis-settings-signin-banner {{
+            margin: 4px 16px 12px;
+            padding: 14px 16px;
+            border-radius: {rs}px;
+            background-color: color-mix(in srgb, {raised} 85%, transparent);
+            border: 1px solid color-mix(in srgb, {border} 70%, transparent);
+        }}
+        .metis-settings-signin-banner.metis-settings-signin-banner-ok {{
+            background-color: color-mix(in srgb, {success} 10%, {surface});
+            border-color: color-mix(in srgb, {success} 35%, transparent);
+        }}
+        .metis-settings-signin-banner.metis-settings-signin-banner-warn {{
+            background-color: color-mix(in srgb, {warning} 10%, {surface});
+            border-color: color-mix(in srgb, {warning} 35%, transparent);
+        }}
+        .metis-settings-signin-banner.metis-settings-signin-banner-info {{
+            background-color: color-mix(in srgb, {accent} 8%, {surface});
+            border-color: color-mix(in srgb, {accent} 28%, transparent);
+        }}
+        .metis-settings-signin-banner-ok .metis-settings-signin-banner-icon,
+        image.metis-settings-signin-ok-icon {{ color: {success}; }}
+        .metis-settings-signin-banner-warn .metis-settings-signin-banner-icon,
+        image.metis-settings-signin-warn-icon {{ color: {warning}; }}
+        .metis-settings-signin-banner-info .metis-settings-signin-banner-icon {{ color: {accent}; }}
+        label.metis-settings-signin-banner-title {{
+            color: {text};
+            font-size: 14px;
+            font-weight: 700;
+        }}
+        .metis-settings-signin-banner button.suggested-action label {{ color: #ffffff; }}
+        label.metis-settings-signin-problems {{
+            margin: 0 16px 10px;
+            color: {warning};
+        }}
+        label.metis-settings-signin-code {{
+            font-family: monospace;
+            font-size: 12px;
+            padding: 10px 12px;
+            border-radius: {rs}px;
+            color: {text};
+            background-color: color-mix(in srgb, {text} 6%, {surface});
+            border: 1px solid color-mix(in srgb, {border} 70%, transparent);
+        }}
+        .metis-settings-signin-modes {{
+            padding: 4px 16px 12px;
+        }}
+        button.metis-settings-signin-mode {{
+            padding: 14px 16px;
+            border-radius: {rl}px;
+            background-image: none;
+            background-color: color-mix(in srgb, {raised} 90%, transparent);
+            border: 1px solid color-mix(in srgb, {border} 80%, transparent);
+            box-shadow: none;
+        }}
+        button.metis-settings-signin-mode:hover {{
+            border-color: color-mix(in srgb, {accent} 55%, {border});
+        }}
+        button.metis-settings-signin-mode:checked {{
+            background-color: color-mix(in srgb, {accent} 10%, {surface});
+            border: 2px solid {accent};
+        }}
+        button.metis-settings-signin-mode label.metis-settings-signin-mode-title {{
+            color: {text};
+            font-size: 14px;
+            font-weight: 700;
+        }}
+        button.metis-settings-signin-mode label.metis-settings-signin-mode-body {{
+            color: {muted};
+            font-size: 12.5px;
+            font-weight: 400;
+        }}
+        button.metis-settings-signin-mode image.metis-settings-signin-mode-icon {{
+            color: {accent};
+        }}
+        button.metis-settings-signin-mode image.metis-settings-signin-mode-check {{
+            color: transparent;
+        }}
+        button.metis-settings-signin-mode:checked image.metis-settings-signin-mode-check {{
+            color: {accent};
+        }}
+        .metis-settings-signin-warning {{
+            margin: 0 16px 12px;
+            padding: 12px 14px;
+            border-radius: {rs}px;
+            background-color: color-mix(in srgb, {warning} 10%, {surface});
+            border: 1px solid color-mix(in srgb, {warning} 40%, transparent);
+        }}
+        .metis-settings-signin-warning label {{ color: {text}; }}
+        .metis-settings-signin-warning checkbutton label {{ color: {text}; font-weight: 600; }}
+        label.metis-settings-signin-field-title {{
+            color: {text};
+            font-weight: 600;
+            font-size: 13px;
+        }}
+        .metis-settings-signin-chip {{
+            padding: 2px 4px 2px 10px;
+            border-radius: 99px;
+            background-color: color-mix(in srgb, {accent} 14%, {raised});
+            border: 1px solid color-mix(in srgb, {accent} 30%, transparent);
+        }}
+        .metis-settings-signin-chip label {{ color: {text}; font-size: 12px; }}
+        .metis-settings-signin-chip button {{
+            min-width: 20px;
+            min-height: 20px;
+            padding: 0;
+        }}
+        .metis-settings-signin-chip button image {{ color: {muted}; }}
+        flowboxchild {{ padding: 0; }}
+        .metis-settings-signin-advanced {{ margin: 4px 16px; }}
+        .metis-settings-signin-advanced title label {{ color: {text}; font-weight: 600; }}
+        entry.error {{ border-color: {error}; }}
+        .metis-settings-signin-login {{
+            margin: 4px 16px 12px;
+            padding: 14px 16px;
+            border-radius: {rl}px;
+            background-color: color-mix(in srgb, {raised} 90%, transparent);
+            border: 1px solid color-mix(in srgb, {border} 80%, transparent);
+        }}
+        image.metis-settings-signin-login-icon {{
+            color: {accent};
+            padding: 9px;
+            border-radius: 999px;
+            background-color: color-mix(in srgb, {accent} 14%, transparent);
+        }}
+        label.metis-settings-signin-login-title {{
+            color: {text};
+            font-size: 15px;
+            font-weight: 700;
+        }}
+        .metis-settings-signin-checklist {{
+            padding: 10px 12px;
+            border-radius: {rs}px;
+            background-color: color-mix(in srgb, {text} 4%, {surface});
+        }}
+        .metis-settings-signin-check label.metis-settings-signin-check-name {{
+            color: {text};
+            font-weight: 600;
+        }}
+        label.metis-settings-signin-login-message {{ color: {text}; }}
+        .metis-settings-signin-restart {{
+            padding: 10px 12px;
+            border-radius: {rs}px;
+            background-color: color-mix(in srgb, {accent} 8%, {surface});
+            border: 1px solid color-mix(in srgb, {accent} 28%, transparent);
+        }}
+        .metis-settings-signin-restart label {{ color: {text}; }}
+        image.metis-settings-signin-restart-icon {{ color: {accent}; }}
+        .metis-settings-signin-login button.suggested-action label {{ color: #ffffff; }}
+        .metis-settings-signin-login button label {{ color: {text}; }}
+        .metis-settings-signin-applybar {{
+            padding: 12px 24px;
+            background-color: {raised};
+            border-top: 1px solid color-mix(in srgb, {border} 80%, transparent);
+            box-shadow: 0 -6px 18px color-mix(in srgb, black 18%, transparent);
+        }}
+        .metis-settings-signin-applybar label.metis-settings-signin-pending-title {{
+            color: {text};
+            font-weight: 700;
+        }}
+        .metis-settings-signin-applybar label.metis-settings-hint {{ color: {muted}; }}
+        .metis-settings-signin-applybar button.suggested-action label {{ color: #ffffff; }}
+        .metis-settings-signin-applybar button.flat label {{ color: {text}; }}
+        .metis-settings-signin-undo {{
+            padding: 10px 12px;
+            border-radius: {rs}px;
+            background-color: color-mix(in srgb, {success} 10%, {surface});
+            border: 1px solid color-mix(in srgb, {success} 35%, transparent);
+        }}
+        .metis-settings-signin-undo label {{ color: {text}; }}
+        .metis-settings-signin-test label {{ color: {text}; }}
+        label.metis-settings-signin-url {{ color: {accent}; }}
+        label.metis-settings-signin-device-code {{
+            font-family: monospace;
+            font-size: 24px;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+            color: {text};
+        }}
+        .metis-settings-signin-qr {{ border-radius: 10px; }}
+        progressbar.metis-settings-signin-progress trough {{
+            min-height: 6px;
+            border-radius: 3px;
+            background-color: color-mix(in srgb, {text} 12%, transparent);
+        }}
+        progressbar.metis-settings-signin-progress progress {{
+            min-height: 6px;
+            border-radius: 3px;
+            background-color: {accent};
+        }}
+        .metis-settings-signin-report label {{ color: {text}; }}
+        .metis-settings-signin-report label.metis-settings-hint {{ color: {muted}; }}
         "#
     )
 }

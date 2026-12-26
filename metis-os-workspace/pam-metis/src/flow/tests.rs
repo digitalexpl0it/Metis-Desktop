@@ -4,13 +4,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
+use std::rc::Rc;
 
 use metis_oidc::now_unix;
 use metis_oidc::testing::{
     CLIENT_ID, DEVICE, DISCOVERY, FakeHttp, ISSUER, JWKS, KID, TOKEN, id_token, jwks_json,
     metadata_json, valid_claims,
 };
-use metis_protocol::auth_prompt::{self, AuthPrompt};
+use metis_protocol::auth_prompt::{self, AuthAnswer, AuthPrompt};
 use serde_json::{Value, json};
 
 use super::*;
@@ -29,19 +30,25 @@ fn oauth_error(code: &str) -> String {
 struct FakeConv {
     /// Everything shown: `(None, text)` for a prompt, `(Some(notice), text)`.
     log: Vec<(Option<Notice>, String)>,
+    /// Answers used first, in order (then `prompt_answer`).
+    queued: std::collections::VecDeque<String>,
     prompt_answer: Option<String>,
     /// Fail every notify once this many Info messages were delivered.
     infos_before_failure: Option<usize>,
     infos: usize,
+    /// Shared with [`FakeHttp`] so the late ID token carries this nonce.
+    browser_nonce: Rc<RefCell<Option<String>>>,
 }
 
 impl Default for FakeConv {
     fn default() -> Self {
         Self {
             log: Vec::new(),
+            queued: Default::default(),
             prompt_answer: Some(r#"{"action":"continue"}"#.into()),
             infos_before_failure: None,
             infos: 0,
+            browser_nonce: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -59,6 +66,26 @@ impl FakeConv {
 impl Conversation for FakeConv {
     fn prompt_visible(&mut self, text: &str) -> Result<Zeroizing<String>, ConvError> {
         self.log.push((None, text.to_string()));
+        if let Some(answer) = self.queued.pop_front() {
+            return Ok(Zeroizing::new(answer));
+        }
+        if let Some(Ok(AuthPrompt::BrowserSignIn { url, .. })) = auth_prompt::decode(text) {
+            return match self.prompt_answer.as_deref() {
+                Some(r#"{"action":"continue"}"#) => {
+                    let state = query_param(&url, "state").unwrap_or_default();
+                    *self.browser_nonce.borrow_mut() = query_param(&url, "nonce");
+                    Ok(Zeroizing::new(
+                        AuthAnswer::Authorization {
+                            code: "auth-code-1".into(),
+                            state,
+                        }
+                        .encode(),
+                    ))
+                }
+                Some(answer) => Ok(Zeroizing::new(answer.to_string())),
+                None => Err(ConvError),
+            };
+        }
         self.prompt_answer
             .clone()
             .map(Zeroizing::new)
@@ -164,6 +191,24 @@ impl Rig {
         Self::new(&format!(", {ACME_RULE}"), true, None)
     }
 
+    /// No HTTP request was made.
+    fn offline(&self) -> bool {
+        self.http.gets.borrow().is_empty() && self.http.forms.borrow().is_empty()
+    }
+
+    /// Add `methods` / `default_method` to the config file.
+    fn methods(self, methods: &str, default: &str) -> Self {
+        let path = &self.settings.args.config;
+        let text = std::fs::read_to_string(path).expect("read config");
+        let text = text.replacen(
+            '{',
+            &format!(r#"{{ "methods": {methods}, "default_method": "{default}","#),
+            1,
+        );
+        write_private(path, &text);
+        self
+    }
+
     fn metis_ui(mut self) -> Self {
         self.settings.args.ui_metis = true;
         self
@@ -192,10 +237,21 @@ impl Rig {
     }
 
     fn approve(&self, claims: Value) {
-        self.script(1, Outcome::Approve(claims));
+        if self.settings.args.ui_metis {
+            self.approve_browser(claims);
+        } else {
+            self.script(1, Outcome::Approve(claims));
+        }
+    }
+
+    fn approve_browser(&self, claims: Value) {
+        self.http.push(DISCOVERY, 200, metadata_json(ISSUER, TOKEN));
+        self.http.push_browser_token(claims);
+        self.http.push(JWKS, 200, jwks_json(KID));
     }
 
     fn run(&self, conv: &mut FakeConv, host: &mut FakeHost) -> Verdict {
+        conv.browser_nonce = Rc::clone(&self.http.browser_nonce);
         let mut env = Env {
             http: &self.http,
             conv,
@@ -204,6 +260,17 @@ impl Rig {
         };
         authenticate(&self.settings, &mut env)
     }
+}
+
+fn query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(value.replace("%40", "@"));
+        }
+    }
+    None
 }
 
 enum Outcome {
@@ -280,7 +347,7 @@ fn typed_email_sets_pam_user_to_the_mapped_account() {
 #[test]
 fn metis_ui_uses_rich_prompts() {
     let rig = Rig::standard().metis_ui();
-    rig.script(2, Outcome::Approve(fresh("00u1", "drose@acme.com")));
+    rig.approve(fresh("00u1", "drose@acme.com"));
     let (mut conv, mut host) = (
         FakeConv::default(),
         FakeHost::new("drose", &[("drose", 1000)]),
@@ -288,37 +355,34 @@ fn metis_ui_uses_rich_prompts() {
     assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
 
     let (style, first) = &conv.log[0];
-    assert!(style.is_none(), "device_flow is a visible prompt");
-    let Some(Ok(AuthPrompt::DeviceFlow {
+    assert!(style.is_none(), "browser_sign_in is a visible prompt");
+    let Some(Ok(AuthPrompt::BrowserSignIn {
         url,
-        code,
+        redirect_uri,
         expires_in,
         idp_label,
         ..
     })) = auth_prompt::decode(first)
     else {
-        panic!("not a device_flow prompt: {first}");
+        panic!("not a browser_sign_in prompt: {first}");
     };
-    assert_eq!(url, "https://example.okta.com/activate");
-    assert_eq!(code, "ABCD-EFGH");
+    assert!(url.starts_with("https://example.okta.com/oauth2/default/v1/authorize"));
+    assert!(url.contains("code_challenge_method=S256"));
+    assert_eq!(redirect_uri, GREETER_REDIRECT_URI);
     assert_eq!(expires_in, 300, "capped by max_poll_seconds");
     assert_eq!(idp_label.as_deref(), Some("Okta"));
-
-    let waiting: Vec<_> = conv
-        .texts(Notice::Info)
-        .into_iter()
-        .filter_map(auth_prompt::decode)
-        .collect();
-    assert_eq!(waiting.len(), 3, "one per poll interval: {waiting:?}");
     assert!(
-        waiting
+        rig.http
+            .forms
+            .borrow()
             .iter()
-            .all(|w| matches!(w, Ok(AuthPrompt::Waiting { .. })))
+            .any(|(_, form)| form.iter().any(|(k, _)| k == "code_verifier")),
+        "PKCE verifier stays in PAM"
     );
 }
 
 #[test]
-fn cancelling_the_device_prompt_stops_before_polling() {
+fn cancelling_the_browser_prompt_stops_before_token_exchange() {
     for answer in [
         Some(r#"{"action":"cancel"}"#.to_string()),
         Some("garbage".to_string()),
@@ -334,7 +398,10 @@ fn cancelling_the_device_prompt_stops_before_polling() {
         let mut host = FakeHost::new("drose", &[("drose", 1000)]);
         assert_eq!(rig.run(&mut conv, &mut host), Verdict::Failed, "{answer:?}");
         assert!(host.set.is_none());
-        assert_eq!(rig.http.forms.borrow().len(), 1, "only the device request");
+        assert!(
+            rig.http.forms.borrow().is_empty(),
+            "cancel happens before the token request"
+        );
         assert!(conv.texts(Notice::Error).is_empty(), "cancel is silent");
     }
 }
@@ -344,6 +411,7 @@ fn losing_the_conversation_mid_poll_cancels() {
     let rig = Rig::standard().metis_ui();
     rig.script(5, Outcome::Approve(fresh("00u1", "drose@acme.com")));
     let mut conv = FakeConv {
+        queued: [AuthAnswer::UseDevice.encode()].into(),
         infos_before_failure: Some(1),
         ..FakeConv::default()
     };
@@ -714,4 +782,196 @@ fn debug_flag_adds_detail_to_the_log_only() {
             .any(|(level, text)| *level == Level::Debug && text.contains("discovery failed"))
     );
     assert!(!error_text(&conv).contains("discovery failed"));
+}
+
+fn conv_answering(answers: &[&str]) -> FakeConv {
+    FakeConv {
+        queued: answers.iter().map(|a| a.to_string()).collect(),
+        ..FakeConv::default()
+    }
+}
+
+#[test]
+fn picker_local_returns_ignore_before_any_network_call() {
+    let rig = Rig::standard()
+        .methods(r#"["local", "okta"]"#, "okta")
+        .metis_ui();
+    let mut conv = conv_answering(&[r#"{"method":"local"}"#]);
+    let mut host = FakeHost::new("nobody", &[]);
+    assert_eq!(rig.run(&mut conv, &mut host), Verdict::UseLocal);
+    let prompt = &conv.log[0].1;
+    let Some(Ok(AuthPrompt::SelectMethod { methods, default })) = auth_prompt::decode(prompt)
+    else {
+        panic!("expected select_method, got {prompt}");
+    };
+    assert_eq!(methods, vec!["local", "okta"]);
+    assert_eq!(default.as_deref(), Some("okta"));
+    assert!(rig.offline(), "no network");
+    assert!(host.sleeps.borrow().is_empty(), "no unknown-user delay");
+    assert!(conv.texts(Notice::Error).is_empty());
+    assert!(rig.audit.text().contains("local password chosen idp=okta"));
+}
+
+#[test]
+fn picker_idp_continues_to_the_browser_sign_in() {
+    let rig = Rig::standard()
+        .methods(r#"["local", "okta"]"#, "okta")
+        .metis_ui();
+    rig.approve(fresh("00u1", "drose@acme.com"));
+    let mut conv = conv_answering(&[r#"{"method":"okta"}"#]);
+    let mut host = FakeHost::new("drose", &[("drose", 1000)]);
+    assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
+    let prompts: Vec<_> = conv
+        .log
+        .iter()
+        .filter(|(n, _)| n.is_none())
+        .filter_map(|(_, t)| auth_prompt::decode(t).and_then(Result::ok))
+        .collect();
+    assert!(matches!(prompts[0], AuthPrompt::SelectMethod { .. }));
+    assert!(matches!(prompts[1], AuthPrompt::BrowserSignIn { .. }));
+}
+
+#[test]
+fn picker_garbage_or_unknown_method_cancels() {
+    for answer in [
+        "",
+        "local",
+        r#"{"method":"entra"}"#,
+        r#"{"action":"cancel"}"#,
+    ] {
+        let rig = Rig::standard()
+            .methods(r#"["local", "okta"]"#, "okta")
+            .metis_ui();
+        let mut conv = conv_answering(&[answer]);
+        let mut host = FakeHost::new("drose", &[("drose", 1000)]);
+        assert_eq!(rig.run(&mut conv, &mut host), Verdict::Failed, "{answer}");
+        assert!(rig.offline());
+    }
+    // The application went away.
+    let rig = Rig::standard()
+        .methods(r#"["local", "okta"]"#, "okta")
+        .metis_ui();
+    let mut conv = FakeConv {
+        prompt_answer: None,
+        ..FakeConv::default()
+    };
+    assert_eq!(
+        rig.run(&mut conv, &mut FakeHost::new("drose", &[("drose", 1000)])),
+        Verdict::Failed
+    );
+}
+
+#[test]
+fn picker_is_skipped_for_idp_only_and_legacy_files() {
+    for rig in [
+        Rig::standard(),
+        Rig::standard().methods(r#"["okta"]"#, "okta"),
+    ] {
+        let rig = rig.metis_ui();
+        rig.approve(fresh("00u1", "drose@acme.com"));
+        let mut conv = FakeConv::default();
+        let mut host = FakeHost::new("drose", &[("drose", 1000)]);
+        assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
+        let first = &conv
+            .log
+            .iter()
+            .find(|(n, _)| n.is_none())
+            .expect("prompt")
+            .1;
+        assert!(
+            matches!(
+                auth_prompt::decode(first),
+                Some(Ok(AuthPrompt::BrowserSignIn { .. }))
+            ),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn text_picker() {
+    let cases: [(&str, &str, Option<Verdict>); 7] = [
+        ("okta", "local", Some(Verdict::UseLocal)),
+        ("okta", "L", Some(Verdict::UseLocal)),
+        ("local", "", Some(Verdict::UseLocal)),
+        ("okta", "", None),
+        ("okta", "OKTA", None),
+        ("okta", " Okta ", None),
+        ("okta", "maybe", Some(Verdict::Failed)),
+    ];
+    for (default, answer, want) in cases {
+        let rig = Rig::standard().methods(r#"["local", "okta"]"#, default);
+        let mut conv = conv_answering(&[answer]);
+        let mut host = FakeHost::new("drose", &[("drose", 1000)]);
+        let verdict = rig.run(&mut conv, &mut host);
+        let prompt = &conv.log[0].1;
+        assert!(
+            prompt.starts_with("Sign in with Okta or a local password?"),
+            "{prompt}"
+        );
+        assert!(!prompt.starts_with(auth_prompt::PREFIX));
+        match want {
+            Some(want) => assert_eq!(verdict, want, "{default} {answer:?}"),
+            // Chose the IdP: carries on to discovery (not scripted here).
+            None => {
+                assert_eq!(verdict, Verdict::Failed);
+                assert!(!rig.offline(), "{answer:?} went to the IdP");
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_email_is_sent_as_login_hint() {
+    let links = r#"{ "drose": { "idp": "okta", "sub": "00u-linked", "email": "drose@acme.com" } }"#;
+    let rig = Rig::new(&format!(", {ACME_RULE}"), false, Some(links)).metis_ui();
+    rig.approve(fresh("00u-linked", "drose@acme.com"));
+    let (mut conv, mut host) = (
+        FakeConv::default(),
+        FakeHost::new("drose", &[("drose", 1000)]),
+    );
+    assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
+    let first = &conv.log[0].1;
+    let Some(Ok(AuthPrompt::BrowserSignIn {
+        url, login_hint, ..
+    })) = auth_prompt::decode(first)
+    else {
+        panic!("not a browser_sign_in prompt: {first}");
+    };
+    assert_eq!(login_hint.as_deref(), Some("drose@acme.com"));
+    assert!(url.contains("login_hint=drose%40acme.com"), "{url}");
+}
+
+#[test]
+fn successful_link_sign_in_remembers_the_email() {
+    let links = r#"{ "drose": { "idp": "okta", "sub": "00u-linked" } }"#;
+    let rig = Rig::new(&format!(", {ACME_RULE}"), false, Some(links)).metis_ui();
+    rig.approve(fresh("00u-linked", "drose@acme.com"));
+    let (mut conv, mut host) = (
+        FakeConv::default(),
+        FakeHost::new("drose", &[("drose", 1000)]),
+    );
+    assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
+    let stored = std::fs::read_to_string(&rig.settings.args.links).expect("links");
+    assert!(stored.contains("drose@acme.com"), "{stored}");
+}
+
+#[test]
+fn use_another_device_falls_back_to_the_device_flow() {
+    let rig = Rig::standard().metis_ui();
+    rig.script(1, Outcome::Approve(fresh("00u1", "drose@acme.com")));
+    let mut conv = FakeConv {
+        queued: [AuthAnswer::UseDevice.encode()].into(),
+        ..FakeConv::default()
+    };
+    let mut host = FakeHost::new("drose", &[("drose", 1000)]);
+    assert_eq!(rig.run(&mut conv, &mut host), Verdict::Success);
+    let prompts: Vec<_> = conv
+        .log
+        .iter()
+        .filter(|(n, _)| n.is_none())
+        .filter_map(|(_, t)| auth_prompt::decode(t).and_then(Result::ok))
+        .collect();
+    assert!(matches!(prompts[0], AuthPrompt::BrowserSignIn { .. }));
+    assert!(matches!(prompts[1], AuthPrompt::DeviceFlow { .. }));
 }

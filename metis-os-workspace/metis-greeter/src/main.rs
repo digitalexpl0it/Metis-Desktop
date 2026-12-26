@@ -13,6 +13,7 @@ mod config;
 mod theme;
 mod ui;
 mod users;
+mod webview;
 
 use std::process::ExitCode;
 
@@ -94,6 +95,7 @@ fn main() -> ExitCode {
         eprintln!("metis-greeter: gtk init failed: {err}");
         return ExitCode::from(1);
     }
+    theme::pin_login_cursor();
     theme::install(config.theme);
     tracing::info!(demo = options.demo, session = ?options.session_cmd, "metis-greeter starting");
 

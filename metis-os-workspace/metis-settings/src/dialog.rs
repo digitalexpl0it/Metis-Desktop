@@ -26,6 +26,9 @@ struct SheetHost {
     title: gtk::Label,
     body: gtk::Box,
     on_cancel: Option<Rc<dyn Fn()>>,
+    /// Bumped on every show/dismiss so a delayed hide cannot close a sheet
+    /// that was opened again in the same animation window.
+    hide_gen: Rc<Cell<u64>>,
 }
 
 thread_local! {
@@ -145,6 +148,7 @@ pub fn install(overlay: &gtk::Overlay) {
             title,
             body,
             on_cancel: None,
+            hide_gen: Rc::new(Cell::new(0)),
         });
     });
 }
@@ -159,10 +163,21 @@ pub fn uninstall() {
     drop(popped);
 }
 
+fn bump_hide_gen() -> Option<(u64, Rc<Cell<u64>>)> {
+    HOSTS.with(|hosts| {
+        hosts.borrow().last().map(|host| {
+            let next = host.hide_gen.get().saturating_add(1);
+            host.hide_gen.set(next);
+            (next, host.hide_gen.clone())
+        })
+    })
+}
+
 fn show_sheet(title: &str, content: &impl IsA<gtk::Widget>, on_cancel: Rc<dyn Fn()>) {
     let Some(w) = top_widgets() else {
         return;
     };
+    let _ = bump_hide_gen();
     HOSTS.with(|hosts| {
         if let Some(host) = hosts.borrow_mut().last_mut() {
             host.on_cancel = Some(on_cancel);
@@ -208,8 +223,14 @@ pub fn dismiss(run_cancel: bool) {
     w.dimmer.set_visible(false);
     let delay = u64::from(w.revealer.transition_duration()).saturating_add(40);
     let rev = w.revealer;
+    let hide = bump_hide_gen();
     glib::timeout_add_local_once(Duration::from_millis(delay), move || {
-        rev.set_visible(false);
+        if hide
+            .as_ref()
+            .is_some_and(|(stamp, cell)| cell.get() == *stamp)
+        {
+            rev.set_visible(false);
+        }
     });
     if run_cancel && let Some(cb) = cancel {
         cb();

@@ -4,9 +4,10 @@
 //! as well as in the greeter, Settings and `metis-oidc-probe`. Design and
 //! threat model: `docs/decisions/enterprise-login.md`.
 //!
-//! Flow: [`discovery::discover`] → [`device::DeviceFlow`] →
-//! [`jwt::verify_id_token`] → [`mapping::map_identity`].
+//! Flow: [`discovery::discover`] → [`authorize::AuthCode`] or
+//! [`device::DeviceFlow`] → [`jwt::verify_id_token`] → [`mapping::map_identity`].
 
+pub mod authorize;
 pub mod config;
 pub mod device;
 pub mod discovery;

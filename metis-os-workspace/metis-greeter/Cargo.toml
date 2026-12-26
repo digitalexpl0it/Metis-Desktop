@@ -10,6 +10,12 @@ description = "Metis login greeter for greetd (GTK4)"
 name = "metis-greeter"
 path = "src/main.rs"
 
+[features]
+default = ["webview"]
+# IdP sign-in page inside the device-code panel (WebKitGTK 6). Without it the
+# panel shows only the QR code and code.
+webview = ["dep:webkit6"]
+
 [dependencies]
 async-channel = "2"
 glib = "0.22"
@@ -17,8 +23,11 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
 metis-config = { workspace = true }
 metis-i18n = { workspace = true }
 metis-protocol = { workspace = true }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+xcursor = "0.3"
+webkit6 = { version = "0.6", optional = true }
 zeroize = "1"

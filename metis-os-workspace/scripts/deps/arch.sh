@@ -24,6 +24,8 @@ METIS_PACMAN_PACKAGES=(
   libdrm
   libdisplay-info
   pam
+  # metis-greeter: identity provider sign-in page (WebKitGTK 6).
+  webkitgtk-6.0
   pipewire
   lcms2
   wayland

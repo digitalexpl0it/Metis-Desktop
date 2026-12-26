@@ -139,7 +139,10 @@ Expected in a VM, not bugs:
   To test animations, set **Settings → Displays → Graphics** to **Normal**.
 - **"Unlock Metis keyring" after login.** Metis asks once per login for your
   account password to unlock saved passwords (CalDAV, Viewer, SSH keys). Choose
-  **Later** to skip; apps that need a secret ask again.
+  **Later** to skip; apps that need a secret ask again. This prompt is the Metis
+  vault. It does not unlock a GNOME login keyring. If Chrome was used under
+  GDM, its saved logins live in that GNOME keyring; the Metis login screen
+  must unlock it at sign-in (see Greeter below).
 - **Log in as your normal user, not root.** Running `metis-session` as root
   from a TTY has no proper user session bus, so the keyring can't start and
   apps such as the Viewer can fail to open.
@@ -172,9 +175,15 @@ first**: a broken greeter means no graphical login.
 
    ```bash
    cage -s -- metis-greeter --demo
+
+   The preview is a window on the current desktop, so it can be shorter than
+   the real login screen. The clock stays above the login card either way.
    ```
 
-4. Point greetd at it and swap display managers:
+4. Point greetd at it and swap display managers. Easiest: Settings →
+   Sign-in & Identity → **Metis login screen** (**Set up…**, then the switch),
+   or `sudo metis-authctl login-screen setup && sudo metis-authctl
+   login-screen on`. By hand:
 
    ```bash
    sudo install -Dm644 assets/greetd/config.toml.example /etc/greetd/config.toml
@@ -186,18 +195,53 @@ first**: a broken greeter means no graphical login.
    Optional `/etc/metis/greeter.json`:
 
    ```json
-   { "default_session": "metis-session", "last_user": "alice", "theme": "dark" }
+   {
+     "default_session": "metis-session",
+     "last_user": "alice",
+     "theme": "dark",
+     "background": "picture",
+     "wallpaper": "/var/lib/metis/greeter/wallpaper.png"
+   }
    ```
 
-   `wallpaper` (a file path) is also accepted; by default the Metis wallpaper
-   from `/usr/share/metis/wallpapers` is used.
-5. Pick your user, type your password, **Sign in**. The greeter exits and
-   greetd starts `metis-session`. A wrong password shows an error and lets you
-   retry.
+   `background` is `default` (bundled Metis wallpaper), `wallpaper` (a snapshot
+   of the desktop background), `picture`, `solid`, or `gradient`. A legacy file
+   that only sets `wallpaper` is treated as a picture. Settings → Background →
+   **Login screen** writes this through `metis-authctl greeter-background`;
+   pictures are copied to `/var/lib/metis/greeter` because the greeter user
+   cannot read home directories. `/var/lib/metis` is `0755` so that user can
+   open the copy; `/var/lib/metis/auth` stays `0700`. Missing `background` and
+   `wallpaper` keeps the bundled wallpaper from `/usr/share/metis/wallpapers`.
+5. Pick your user, type your password, **Sign in**. The greeter fades to
+   black, the console stays black, and greetd starts `metis-session`. A wrong
+   password shows an error and lets you retry. The greeter PAM stack unlocks an existing GNOME login keyring with
+   that password, the same way GDM did, so Chrome can still read saved site
+   logins. After updating Metis, re-apply sign-in (`sudo metis-authctl
+   set-mode local`, or Apply in Settings) and reinstall the session so
+   `/etc/pam.d/metis-greeter` and `/usr/local/bin/metis-session` pick this up.
 
-**Logs:** `journalctl -b -u greetd` (greetd and the greeter's stderr).
+**Logs:** `journalctl -b -u greetd` (greetd) and `journalctl -b -t metis-greeter`
+(cage and the greeter). `login-screen setup` starts the greeter through
+`systemd-cat`, so those logs stay off the VT. A crash can still show up as
+`greeter exited without creating a session`; check `/var/crash/` for a `cage`
+dump. Ubuntu 26.04 ships cage 0.2.1, which aborts if the greeter asks for
+fullscreen before the window is mapped — Metis requests fullscreen after map
+so that cage stays up. GTK 4.22 draws named cursors through the
+`wp_cursor_shape_v1` protocol, and cage 0.2.1 does not support it, so GTK
+falls back to a builtin pointer that renders larger than the desktop cursor.
+The greeter loads Adwaita cursors itself at 24 px, including the user-list
+popover and the Okta page. The page cursor is hidden so only that pointer
+is drawn. The login card shows each user’s desktop picture as a small circle
+above the hostname (`~/.face`, `~/.face.icon`, or
+`/var/lib/AccountsService/icons/<username>` when the home directory is not
+readable by the greeter). The greetd command still
+sets `XCURSOR_SIZE=24` and a software cursor. After updating Metis, run
+**Set up…** again (or `sudo metis-authctl login-screen setup`) so greetd
+picks up the new command, and reinstall `metis-greeter`.
 
 **Rollback:** switch to a TTY (Ctrl+Alt+F3), log in, then
+`sudo metis-authctl login-screen off && sudo reboot` (if you switched with
+Settings / `metis-authctl`), or by hand:
 
 ```bash
 sudo systemctl disable greetd

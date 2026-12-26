@@ -319,7 +319,7 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
             BUILD_ARGS+=("$prof")
         fi
     fi
-    if ! cargo build "${BUILD_ARGS[@]}" -p metis-compositor -p metis-shell -p metis-settings -p metis-portal -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd; then
+    if ! cargo build "${BUILD_ARGS[@]}" -p metis-compositor -p metis-shell -p metis-settings -p metis-portal -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-authctl -p pam-metis -p metis-greeter -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd; then
         echo "ERROR: release build failed." >&2
         exit 1
     fi
@@ -377,6 +377,41 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
         $SUDO install -Dm755 "$REL/metis-polkit-agent" /usr/libexec/metis-polkit-agent
     fi
 
+    # Sign-in admin helper for Settings -> Sign-in & Identity (run via pkexec).
+    # Polkit actions annotate /usr/bin/metis-authctl — keep a copy there too.
+    if [[ -x "$REL/metis-authctl" ]]; then
+        $SUDO install -Dm755 "$REL/metis-authctl" "$BIN_DST/metis-authctl"
+        if [[ "$BIN_DST" != /usr/bin ]]; then
+            $SUDO install -Dm755 "$REL/metis-authctl" /usr/bin/metis-authctl
+        fi
+    else
+        echo "WARNING: metis-authctl missing — Settings cannot apply sign-in changes." >&2
+    fi
+    # Login screen for greetd (Settings -> Sign-in & Identity -> Login screen
+    # installs greetd/cage, sets it up and switches display managers).
+    if [[ -x "$REL/metis-greeter" ]]; then
+        $SUDO install -Dm755 "$REL/metis-greeter" "$BIN_DST/metis-greeter"
+    fi
+    # pam_metis.so must live in the distro PAM module directory. Without it,
+    # Settings cannot enable local + organisation sign-in.
+    if [[ -f "$REL/libpam_metis.so" ]]; then
+        PAM_MODULE_DIR=""
+        if [[ -d /usr/lib/x86_64-linux-gnu/security ]]; then
+            PAM_MODULE_DIR=/usr/lib/x86_64-linux-gnu/security
+        elif [[ -d /usr/lib/security ]]; then
+            PAM_MODULE_DIR=/usr/lib/security
+        elif [[ -d /lib/security ]]; then
+            PAM_MODULE_DIR=/lib/security
+        fi
+        if [[ -n "$PAM_MODULE_DIR" ]]; then
+            echo "Installing pam_metis.so to $PAM_MODULE_DIR …"
+            $SUDO install -Dm755 "$REL/libpam_metis.so" "$PAM_MODULE_DIR/pam_metis.so"
+        else
+            echo "WARNING: no PAM module directory found — IdP sign-in cannot be enabled." >&2
+        fi
+    else
+        echo "WARNING: libpam_metis.so missing — Settings cannot enable organisation sign-in." >&2
+    fi
     POLICY_SRC="$WORKSPACE/packaging/polkit/org.metis.policy"
     if [[ -f "$POLICY_SRC" ]]; then
         echo "Installing Polkit policy …"
@@ -1043,11 +1078,11 @@ export RUST_LOG="${RUST_LOG:-metis_shell=info,metis_compositor=info,warn}"
                 BUILD_ARGS+=("$prof")
             fi
         fi
-        BUILD_CMD=(cargo build "${BUILD_ARGS[@]}" -p metis-shell -p metis-compositor -p metis-settings -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd)
+        BUILD_CMD=(cargo build "${BUILD_ARGS[@]}" -p metis-shell -p metis-compositor -p metis-settings -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-authctl -p metis-greeter -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd)
     else
         SHELL_BIN="$TARGET_DIR/debug/metis-shell"
         COMP_BIN="$TARGET_DIR/debug/metis-compositor"
-        BUILD_CMD=(cargo build -p metis-shell -p metis-compositor -p metis-settings -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd)
+        BUILD_CMD=(cargo build -p metis-shell -p metis-compositor -p metis-settings -p metis-remote -p metis-rdp-host -p metis-polkit-agent -p metis-authctl -p metis-greeter -p metis-viewer -p metis-screenshot -p metis-gaming -p metis-encode -p metis-rudp-host -p metis-secretsd -p metis-indexd)
     fi
 
     if [[ "$FORCE_BUILD" -eq 1 ]] || binary_needs_rebuild "$SHELL_BIN" || binary_needs_rebuild "$COMP_BIN"; then

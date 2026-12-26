@@ -212,6 +212,7 @@ fn authenticate(pamh: *mut PamHandle, raw_args: &[String]) -> c_int {
     match flow::authenticate(&settings, &mut env) {
         Verdict::Success => PAM_SUCCESS,
         Verdict::Unavailable => PAM_AUTHINFO_UNAVAIL,
+        Verdict::UseLocal => PAM_IGNORE,
         Verdict::Failed => PAM_AUTH_ERR,
     }
 }

@@ -14,6 +14,8 @@ pub enum OidcError {
     IssuerMismatch { expected: String, actual: String },
     #[error("the identity provider does not offer the device authorization grant")]
     NoDeviceFlow,
+    #[error("the identity provider does not offer the authorization-code grant")]
+    NoAuthCode,
     #[error("identity provider error {code}: {description}")]
     Provider { code: String, description: String },
     #[error("ID token rejected: {0}")]

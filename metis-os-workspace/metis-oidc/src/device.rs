@@ -166,7 +166,7 @@ impl<'a> DeviceFlow<'a> {
             verifier.as_ref().map(|v| v.as_str()),
         )?;
         if !response.is_success() {
-            return Err(error_from(endpoint, &response));
+            return Err(error_from_response(endpoint, &response));
         }
         let parsed: AuthorizeResponse =
             serde_json::from_slice(&response.body).map_err(|e| OidcError::Json {
@@ -308,7 +308,7 @@ fn authorize(
     http.post_form(endpoint, &form)
 }
 
-fn error_from(url: &str, response: &HttpResponse) -> OidcError {
+pub(crate) fn error_from_response(url: &str, response: &HttpResponse) -> OidcError {
     match serde_json::from_slice::<OAuthErrorBody>(&response.body) {
         Ok(body) => body.into_error(),
         Err(_) => OidcError::Status {
@@ -319,14 +319,21 @@ fn error_from(url: &str, response: &HttpResponse) -> OidcError {
 }
 
 /// 32 random bytes, base64url: a 43-character verifier (RFC 7636 §4.1).
-fn new_code_verifier() -> Result<Zeroizing<String>, OidcError> {
+pub(crate) fn new_code_verifier() -> Result<Zeroizing<String>, OidcError> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(bytes.as_mut()).map_err(|e| OidcError::Random(e.to_string()))?;
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref())))
 }
 
-fn code_challenge(verifier: &str) -> String {
+pub(crate) fn code_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// URL-safe random token for OAuth `state` and OIDC `nonce`.
+pub(crate) fn new_random_token() -> Result<String, OidcError> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|e| OidcError::Random(e.to_string()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 #[cfg(test)]

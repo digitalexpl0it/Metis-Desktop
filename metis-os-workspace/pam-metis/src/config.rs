@@ -27,12 +27,33 @@ pub struct AuthConfig {
     pub idp: IdpConfig,
     /// `policy.require_mfa` or the IdP's own `require_mfa`.
     pub require_mfa: bool,
+    /// `methods` (empty in files written before `metis-authctl`).
+    pub methods: Vec<String>,
+    pub default_method: Option<String>,
+}
+
+/// Method name for local passwords (`metis_config::auth::LOCAL_METHOD`).
+pub const LOCAL_METHOD: &str = "local";
+
+impl AuthConfig {
+    /// Local + this IdP are both enabled: ask which one before anything else.
+    /// A missing `methods` array means the IdP only (no picker).
+    pub fn offers_local(&self) -> bool {
+        self.methods.iter().any(|m| m == LOCAL_METHOD) && self.methods.contains(&self.idp_name)
+    }
+
+    /// Method chosen when the user just presses Enter at the text picker.
+    pub fn default_is_local(&self) -> bool {
+        self.default_method.as_deref() == Some(LOCAL_METHOD)
+    }
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct PolicyFile {
     policy: Policy,
+    methods: Vec<String>,
+    default_method: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -49,6 +70,8 @@ pub fn parse(json: &str, idp_name: &str) -> Result<AuthConfig, ConfigError> {
         idp_name: idp_name.to_string(),
         require_mfa: policy.policy.require_mfa || idp.require_mfa,
         idp,
+        methods: policy.methods,
+        default_method: policy.default_method,
     })
 }
 
@@ -94,6 +117,30 @@ mod tests {
             "\"client_id\": \"0oa-lax\", \"require_mfa\": true",
         );
         assert!(parse(&idp_level, "lax").unwrap().require_mfa);
+    }
+
+    #[test]
+    fn methods_decide_the_picker() {
+        assert!(
+            !parse(FILE, "okta").unwrap().offers_local(),
+            "legacy: IdP only"
+        );
+        let both = FILE.replace(
+            "\"version\": 1,",
+            "\"version\": 1, \"methods\": [\"local\", \"okta\"], \"default_method\": \"local\",",
+        );
+        let cfg = parse(&both, "okta").unwrap();
+        assert!(cfg.offers_local());
+        assert!(cfg.default_is_local());
+        assert!(
+            !parse(&both, "lax").unwrap().offers_local(),
+            "lax not enabled"
+        );
+        let idp_only = FILE.replace(
+            "\"version\": 1,",
+            "\"version\": 1, \"methods\": [\"okta\"],",
+        );
+        assert!(!parse(&idp_only, "okta").unwrap().offers_local());
     }
 
     #[test]

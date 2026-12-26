@@ -40,6 +40,8 @@ pub struct VerifyPolicy {
     /// [`crate::device::DeviceFlow::started_unix`]): the IdP reused an
     /// older browser session instead of authenticating for this sign-in.
     pub not_authenticated_before: Option<u64>,
+    /// Authorization-code sign-in: the ID token `nonce` must match.
+    pub expected_nonce: Option<String>,
 }
 
 impl VerifyPolicy {
@@ -51,6 +53,7 @@ impl VerifyPolicy {
             max_token_age: DEFAULT_MAX_TOKEN_AGE_SECS,
             require_mfa: false,
             not_authenticated_before: None,
+            expected_nonce: None,
         }
     }
 }
@@ -256,6 +259,13 @@ pub fn verify_id_token(
     if policy.require_mfa && !amr.iter().any(|m| m == "mfa") {
         return Err(reject("multi-factor authentication was not performed"));
     }
+    if let Some(expected) = policy.expected_nonce.as_deref() {
+        match text("nonce") {
+            Some(nonce) if nonce == expected => {}
+            Some(_) => return Err(reject("nonce does not match this sign-in")),
+            None => return Err(reject("missing nonce")),
+        }
+    }
 
     Ok(VerifiedIdentity {
         sub: text("sub").ok_or_else(|| reject("missing sub"))?,
@@ -403,6 +413,15 @@ mod tests {
         );
         let err = verify(&policy(), &hs).unwrap_err();
         assert!(err.to_string().contains("not allowed"), "{err}");
+    }
+
+    #[test]
+    fn nonce_must_match_authorization_code_sign_in() {
+        let mut policy = policy();
+        policy.expected_nonce = Some("n-1".into());
+        assert!(verify(&policy, &token(&with(claims(), "nonce", json!("n-1")))).is_ok());
+        assert!(verify(&policy, &token(&claims())).is_err());
+        assert!(verify(&policy, &token(&with(claims(), "nonce", json!("other")))).is_err());
     }
 
     #[test]

@@ -172,8 +172,12 @@ metis.nixosModules.default
 ```
 
 The module defaults `programs.metis.package` to the flake build and wires the
-session, portal, polkit, PAM (`security.pam.services.metis`), PipeWire and
-VAAPI (`programs.metis.hardwareVideoEncode`). One-shot:
+session, portal, polkit, PAM (`security.pam.services.metis` and
+`metis-greeter`), PipeWire and VAAPI (`programs.metis.hardwareVideoEncode`).
+Login-screen sign-in is declarative on NixOS:
+`programs.metis.greeter.signIn.mode` (`local` / `local-idp` / `idp`) and
+`.idp` generate `security.pam.services.metis-greeter`; `metis-authctl` and
+Settings refuse to edit `/etc/pam.d` there and print the matching snippet. One-shot:
 `nix build github:digitalexpl0it/Metis#metis-desktop`.
 
 ## Build a `.deb` locally
@@ -220,8 +224,15 @@ Current workspace crate version is `0.1.36` (product / GitHub `0.1.0.36`).
 
 Shared FHS staging: [`scripts/stage-fhs.sh`](../metis-os-workspace/scripts/stage-fhs.sh)
 (used by the deb, both Arch PKGBUILDs, and the Nix `postInstall`). `PAM_FLAVOR`
-selects `/etc/pam.d/metis`: `debian` (Ubuntu `common-*`, default), `arch`
-(`system-auth`), `none` (NixOS builds PAM from `security.pam.services`).
+selects `/etc/pam.d/metis` and `/etc/pam.d/metis-greeter`: `debian` (Ubuntu
+`common-*`, default), `arch` (`system-auth`), `none` (NixOS builds PAM from
+`security.pam.services`). `metis-greeter` is rendered by the freshly built
+`metis-authctl render-stack local --flavor …`, so the packaged file and what
+Settings writes later come from one template.
+
+Every file under `/etc` is a conffile in the `.deb` (`DEBIAN/conffiles`) and
+`/etc/pam.d/metis-greeter` is in `backup=` in both PKGBUILDs: once an admin
+switches sign-in mode, upgrades keep their stack.
 
 ## GitHub Actions
 
@@ -241,17 +252,19 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 
 | Path | Role |
 |------|------|
-| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,ssh-askpass}` | Binaries |
+| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,ssh-askpass,authctl}` | Binaries |
 | `/usr/bin/metis-session` | Greeter session launcher |
 | `/usr/share/metis/dbus-1/services/org.freedesktop.secrets.service` | Activates `metis-secretsd` (Metis-scoped; not `/usr/share/dbus-1/services/`, which gnome-keyring owns) |
 | `/usr/share/wayland-sessions/metis.desktop` | Session entry |
 | `/usr/share/xdg-desktop-portal/…` | Portal backend |
 | `/usr/share/applications/metis-*.desktop` + icons | Settings / Viewer |
 | `/usr/share/metis/{wallpapers,widgets,locale}` | Assets / i18n |
-| `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) |
+| `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) and `metis-authctl` (`org.metis.auth.configure`, `.rollback`, `.list-links`, `.manage-links`, `.login-screen`, `.greeter-background`; admin auth, no `auth_admin_keep` on writes). Self-link: `.my-link` (active session), `.link-self` / `.unlink-self` (`auth_self`) |
 | `/usr/bin/metis-polkit-agent` / `/usr/libexec/metis-polkit-agent` | Metis PolicyKit auth agent (session password dialogs) |
 | `/etc/pam.d/metis` | Lock-screen / Metis Remote PAM (`pam-metis` on Ubuntu, `pam-metis.arch` on Arch; NixOS generates it) |
 | `<libdir>/security/pam_metis.so` | Okta / OIDC sign-in PAM module (`pam-metis` crate): `usr/lib/x86_64-linux-gnu/security/` on Ubuntu, `usr/lib/security/` on Arch and Nix. Built by `cargo build --release -p pam-metis` (a `cdylib`, so `stage-fhs.sh` takes it from `release/libpam_metis.so`, or `PAM_METIS_SO`). Needs `ca-certificates` at runtime (system trust store). |
+| `/etc/pam.d/metis-greeter` | PAM service of the Metis login screen (local passwords as shipped; rewritten by Settings → Sign-in & Identity / `metis-authctl set-mode`, backups in `/var/lib/metis/auth/backups/`). Unlocks an existing GNOME login keyring at sign-in. Conffile / `backup=` |
+| `/etc/metis/greeter.json` | Login-screen session, theme, IdP web view, and background. Written by `metis-authctl greeter-background` / Settings → Background. Picture copies live in `/var/lib/metis/greeter` (`0755` dir, `0644` files). `/var/lib/metis` is `0755` so the greeter can read them; `/var/lib/metis/auth` stays `0700`. |
 | `/usr/share/metis/pam.d/metis-okta` | Example stack for `pam_metis` (`required`, flavour-specific). **Not** copied to `/etc/pam.d`; an administrator opts in (`docs/OKTA_SETUP.md` § 7). Nothing in `/etc/pam.d` references `pam_metis` by default. |
 
 ## Explicit non-goals (for now)

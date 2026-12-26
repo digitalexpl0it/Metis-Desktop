@@ -3,7 +3,7 @@
 //! e-mail address in the IdP never moves an account.
 
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use metis_oidc::mapping::{Link, LinkTable, is_valid_username, parse_links};
@@ -56,6 +56,17 @@ pub fn link_account(
     idp: &str,
     sub: &str,
 ) -> Result<(), LinkError> {
+    link_account_with_email(path, owner, user, idp, sub, None)
+}
+
+pub fn link_account_with_email(
+    path: &Path,
+    owner: u32,
+    user: &str,
+    idp: &str,
+    sub: &str,
+    email: Option<&str>,
+) -> Result<(), LinkError> {
     if !is_valid_username(user) {
         return Err(LinkError::InvalidUser(user.to_string()));
     }
@@ -64,6 +75,7 @@ pub fn link_account(
     if !name_ok(idp, 64) || !name_ok(sub, MAX_SUB_LEN) {
         return Err(LinkError::InvalidIdentity);
     }
+    let email = email.and_then(clean_email);
     let mut table = load(path, owner)?;
     if let Some((other, _)) = table
         .iter()
@@ -71,17 +83,56 @@ pub fn link_account(
     {
         return Err(LinkError::SubjectLinkedTo(other.clone()));
     }
-    let wanted = Link {
-        idp: idp.to_string(),
-        sub: sub.to_string(),
-    };
     match table.get(user) {
-        Some(existing) if *existing == wanted => return Ok(()),
+        Some(existing) if existing.idp == idp && existing.sub == sub => {
+            if email.is_some() && existing.email != email {
+                let mut updated = existing.clone();
+                updated.email = email;
+                table.insert(user.to_string(), updated);
+                return write(path, &table);
+            }
+            return Ok(());
+        }
         Some(_) => return Err(LinkError::UserAlreadyLinked(user.to_string())),
         None => {}
     }
-    table.insert(user.to_string(), wanted);
+    table.insert(
+        user.to_string(),
+        Link {
+            idp: idp.to_string(),
+            sub: sub.to_string(),
+            email,
+        },
+    );
     write(path, &table)
+}
+
+/// Store the IdP email on an existing link so the next greeter login can
+/// send it as `login_hint`. Best-effort: a missing link is ignored.
+pub fn remember_email(path: &Path, owner: u32, user: &str, email: &str) -> Result<(), LinkError> {
+    let Some(email) = clean_email(email) else {
+        return Ok(());
+    };
+    let mut table = load(path, owner)?;
+    let Some(existing) = table.get(user) else {
+        return Ok(());
+    };
+    if existing.email.as_deref() == Some(email.as_str()) {
+        return Ok(());
+    }
+    let mut updated = existing.clone();
+    updated.email = Some(email);
+    table.insert(user.to_string(), updated);
+    write(path, &table)
+}
+
+fn clean_email(email: &str) -> Option<String> {
+    let email = email.trim();
+    (!email.is_empty()
+        && email.len() <= 254
+        && email.contains('@')
+        && !email.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then(|| email.to_string())
 }
 
 /// Remove the link of `user`. Returns whether there was one.
@@ -106,11 +157,25 @@ fn write(path: &Path, table: &LinkTable) -> Result<(), LinkError> {
             "path has no parent directory",
         ))
     })?;
+    // Production links live in `/var/lib/metis/auth/`. The parent must stay
+    // traversable so the greeter can read wallpaper copies; `auth/` stays 0700.
+    let auth_layout = dir.file_name().is_some_and(|name| name == "auth");
+    if auth_layout && let Some(state) = dir.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(state)
+            .map_err(fail)?;
+        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(fail)?;
+    if auth_layout {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    }
     let mut json = serde_json::to_string_pretty(table)
         .map_err(|e| fail(std::io::Error::other(e.to_string())))?;
     json.push('\n');
@@ -176,6 +241,25 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(leftovers, 0);
+        let auth = path.parent().unwrap();
+        let state = auth.parent().unwrap();
+        assert_eq!(std::fs::metadata(auth).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(state).unwrap().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn writing_links_repairs_a_private_state_dir() {
+        let dir = TempDir::new("l-state");
+        let state = dir.path().join("metis");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = state.join("auth/users.json");
+        link_account(&path, dir.owner(), "drose", "okta", "00u1").unwrap();
+        assert_eq!(std::fs::metadata(&state).unwrap().mode() & 0o777, 0o755);
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
     }
 
     #[test]

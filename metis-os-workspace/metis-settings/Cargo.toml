@@ -27,4 +27,6 @@ metis-secrets = { workspace = true }
 metis-protocol = { workspace = true }
 metis-gaming = { workspace = true }
 metis-remote = { workspace = true }
+metis-authctl = { path = "../metis-authctl" }
+metis-oidc = { path = "../metis-oidc" }
 zeroize = "1"

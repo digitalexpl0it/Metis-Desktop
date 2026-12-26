@@ -279,6 +279,14 @@ pub const NAV: &[NavItem] = &[
         category: Some("system"),
     },
     NavItem {
+        page_id: Some("sign_in"),
+        title: "Sign-in & Identity",
+        icon: Some("system-lock-screen-symbolic"),
+        hue: Some(NavHue::Purple),
+        subtitle: Some("Login screen sign-in: local passwords, Okta and OpenID Connect"),
+        category: Some("system"),
+    },
+    NavItem {
         page_id: Some("date_time"),
         title: "Date & Time",
         icon: Some("preferences-system-time-symbolic"),

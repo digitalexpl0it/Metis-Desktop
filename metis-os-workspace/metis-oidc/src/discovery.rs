@@ -11,6 +11,8 @@ pub const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_cod
 pub struct ProviderMetadata {
     pub issuer: String,
     #[serde(default)]
+    pub authorization_endpoint: Option<String>,
+    #[serde(default)]
     pub device_authorization_endpoint: Option<String>,
     pub token_endpoint: String,
     pub jwks_uri: String,
@@ -27,6 +29,12 @@ impl ProviderMetadata {
         self.device_authorization_endpoint
             .as_deref()
             .ok_or(OidcError::NoDeviceFlow)
+    }
+
+    pub fn authorize_endpoint(&self) -> Result<&str, OidcError> {
+        self.authorization_endpoint
+            .as_deref()
+            .ok_or(OidcError::NoAuthCode)
     }
 
     pub fn supports_pkce_s256(&self) -> bool {
@@ -89,6 +97,9 @@ pub fn discover(
     allowed(&metadata.token_endpoint)?;
     allowed(&metadata.jwks_uri)?;
     allowed(metadata.device_endpoint()?)?;
+    if let Some(endpoint) = metadata.authorization_endpoint.as_deref() {
+        allowed(endpoint)?;
+    }
     Ok(metadata)
 }
 

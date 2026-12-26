@@ -1,0 +1,29 @@
+[package]
+name = "metis-authctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Privileged sign-in configuration helper for Metis: /etc/metis/auth.json, the metis-greeter PAM stack and IdP account links (pkexec + polkit, or sudo over SSH)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "metis-authctl"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+metis-config = { workspace = true }
+metis-oidc = { path = "../metis-oidc" }
+pam-metis = { path = "../pam-metis" }
+regex = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = "1"
+
+[dev-dependencies]
+metis-oidc = { path = "../metis-oidc", features = ["test-util"] }

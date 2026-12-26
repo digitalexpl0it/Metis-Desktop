@@ -1,0 +1,22 @@
+#%PAM-1.0
+# Managed by metis-authctl: edits are replaced when sign-in changes in
+# Settings -> Sign-in & Identity (or `sudo metis-authctl`). A copy of every
+# replaced file is kept under /var/lib/metis/auth/backups/.
+#
+# PAM service of the Metis login screen (greetd `service = "metis-greeter"`),
+# Arch Linux. Sign-in mode: @MODE@
+#
+# Only this file changes with the mode. TTY, sudo, SSH and the lock screen
+# keep their own stacks, so a local password login on a text console always
+# works as break-glass.
+auth       requisite    pam_nologin.so
+@AUTH@
+# Unlock an existing GNOME login keyring with the password just entered.
+# Without this, greetd starts a session whose Secret Service is empty and
+# Chrome cannot decrypt saved logins or bookmarks. The leading "-" skips
+# the line when pam_gnome_keyring is not installed.
+-auth      optional     pam_gnome_keyring.so
+account    include      system-local-login
+session    include      system-local-login
+-session   optional     pam_gnome_keyring.so auto_start
+password   include      system-local-login

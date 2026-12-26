@@ -10,9 +10,10 @@
 #   BUNDLE_GTK4_LAYER_SHELL=1  — copy libgtk4-layer-shell into STAGE (only when the
 #                                build image lacks libgtk4-layer-shell-dev)
 #   PREFIX_LIBDIR=usr/lib/x86_64-linux-gnu  — library dir under STAGE (Debian/Ubuntu)
-#   PAM_FLAVOR=debian|arch|none  — /etc/pam.d/metis stack (common-auth on
-#                                Debian/Ubuntu, system-auth on Arch; none for
-#                                NixOS, whose module declares the service)
+#   PAM_FLAVOR=debian|arch|none  — /etc/pam.d/metis and metis-greeter stacks
+#                                (common-auth on Debian/Ubuntu, system-auth /
+#                                system-local-login on Arch; none for NixOS,
+#                                whose module declares the services)
 #   PAM_METIS_SO=path            — libpam_metis.so when it is not next to the
 #                                binaries (Nix installs cdylibs to $out/lib)
 #
@@ -132,7 +133,7 @@ mkdir -p \
   "$STAGE/etc/pam.d"
 
 rel="$CARGO_TARGET_DIR/release"
-for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote metis-rdp-host metis-polkit-agent metis-viewer metis-gamingd metis-screenshot metis-encode-probe metis-rudp-host metis-secretsd metis-indexd metis-ssh-askpass; do
+for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote metis-rdp-host metis-polkit-agent metis-viewer metis-gamingd metis-screenshot metis-encode-probe metis-rudp-host metis-secretsd metis-indexd metis-ssh-askpass metis-authctl; do
   require_bin "$rel/$bin"
   install -Dm755 "$rel/$bin" "$STAGE/usr/bin/$bin"
 done
@@ -181,6 +182,16 @@ case "$PAM_FLAVOR" in
   arch) install -Dm644 "$ASSETS_DIR/pam-metis.arch" "$STAGE/etc/pam.d/metis" ;;
   none) ;;
   *) echo "ERROR: PAM_FLAVOR must be debian, arch or none (got: $PAM_FLAVOR)" >&2; exit 1 ;;
+esac
+# /etc/pam.d/metis-greeter: PAM service of the Metis login screen, rendered
+# by metis-authctl (local passwords only). Settings -> Sign-in & Identity /
+# `metis-authctl set-mode` rewrite it; packages mark it as a config file.
+case "$PAM_FLAVOR" in
+  debian|arch)
+    "$rel/metis-authctl" render-stack local --flavor "$PAM_FLAVOR" >"$STAGE/etc/pam.d/metis-greeter"
+    chmod 644 "$STAGE/etc/pam.d/metis-greeter"
+    ;;
+  *) ;;
 esac
 case "$PAM_FLAVOR" in
   debian) install -Dm644 "$ASSETS_DIR/pam-metis-okta" "$STAGE/usr/share/metis/pam.d/metis-okta" ;;

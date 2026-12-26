@@ -15,9 +15,28 @@ pub fn render(url: &str) -> Result<String, String> {
         .build())
 }
 
+/// QR modules for graphical renderers: `(width, dark)` with `dark` row-major,
+/// `width * width` long, no quiet zone (callers add four modules).
+pub fn modules(url: &str) -> Result<(usize, Vec<bool>), String> {
+    let code = QrCode::new(url.as_bytes()).map_err(|e| e.to_string())?;
+    let dark = code
+        .to_colors()
+        .into_iter()
+        .map(|c| c == qrcode::Color::Dark)
+        .collect();
+    Ok((code.width(), dark))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modules_are_square() {
+        let (width, dark) = modules("https://example.okta.com/activate").unwrap();
+        assert_eq!(dark.len(), width * width);
+        assert!(dark.iter().any(|d| *d) && dark.iter().any(|d| !*d));
+    }
 
     #[test]
     fn renders_multi_line_block_art() {

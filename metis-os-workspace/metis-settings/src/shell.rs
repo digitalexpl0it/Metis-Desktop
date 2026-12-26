@@ -512,6 +512,7 @@ fn page_widget(
         "locale" => (pages::locale::build(), "Language & region"),
         "defaults" => (pages::defaults::build(), "Default applications"),
         "users" => (pages::users::build(), "Users"),
+        "sign_in" => (pages::sign_in::build(), "Sign-in & Identity"),
         "date_time" => (pages::date_time::build(), "Date & Time"),
         "startup" => (pages::startup::build(), "Startup"),
         "rudp" => (pages::rudp::build(), "Metis Remote"),

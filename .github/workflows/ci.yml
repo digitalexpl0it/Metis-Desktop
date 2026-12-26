@@ -54,6 +54,7 @@ jobs:
             libswscale-dev libswresample-dev \
             libva-dev \
             freerdp3-dev libwinpr3-dev \
+            libwebkitgtk-6.0-dev \
             gettext
 
       - name: Check support-floor versions
@@ -62,6 +63,8 @@ jobs:
           pkg-config --atleast-version=4.22 gtk4
           pkg-config --atleast-version=1.3 gtk4-layer-shell-0
           pkg-config --atleast-version=1.6 libpipewire-0.3
+          # metis-greeter's embedded IdP sign-in page (webkit6 crate, 6.0 API).
+          pkg-config --atleast-version=2.40 webkitgtk-6.0
           # libavcodec 62 = FFmpeg 8.0
           pkg-config --atleast-version=62 libavcodec
 

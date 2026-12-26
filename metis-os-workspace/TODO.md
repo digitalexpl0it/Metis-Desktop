@@ -3001,9 +3001,10 @@ Opened **2026-12-23**. Full design: ADR
 - Metis-branded login screen on **greetd** (unmodified): fast local login,
   light/dark theme, i18n, accessibility, org branding + legal banner.
 - Method picker at login: **Local · YubiKey · Okta · Entra** (only enabled ones).
-- IdP sign-in: user enters email → panel **slides out** with the IdP's MFA page
-  (WebKitGTK web view at the device-flow approval URL) + QR code for phone
-  approval → login completes when the IdP approves.
+- IdP sign-in: pick the linked local account → panel **slides out** with the
+  IdP's own page (authorization-code + PKCE, `login_hint` from the link) →
+  Okta MFA (password only if the Okta policy asks) → login completes.
+  **Use another device** falls back to the device-flow QR code.
 - Same methods at the lock screen and for Metis Remote; keyring unlocks at login.
 - `pam_metis` = **Rust port of [`ncsa/pam_oidc_device`](https://github.com/ncsa/pam_oidc_device)**
   (MIT; keep their notice) with Metis additions.
@@ -3015,6 +3016,10 @@ Opened **2026-12-23**. Full design: ADR
 - [ ] **WebKitGTK 6 spike** — `webkit6` crate on the floor distros; ephemeral
       session, host allow-list in `decide-policy`, pop-up/download denial,
       bubblewrap sandbox on; measure cold-start cost; check WebAuthn/passkeys.
+      _Done on Ubuntu 26.04 (WebKitGTK 2.52): `webkit6` 0.6 builds with gtk4
+      `v4_22`, the hardened view renders a real Okta activation page and works
+      without a session bus. Still to do: Arch check, cold-start numbers,
+      WebAuthn._
 - [ ] **Port read-through** of `pam_oidc_device` src + `docs/{threat-model,
       access-control,jwt-validation,testing}.md`; list behaviours/tests to port.
 - [ ] **Okta dev tenant** — Native app with Device Authorization grant + PKCE;
@@ -3052,10 +3057,18 @@ Opened **2026-12-23**. Full design: ADR
       test); tick after the Arch VM login test._
 - [ ] **Crate `metis-greeter`** — user tiles + Other user, password, session
       start (`metis-session`), power menu (logind), keyboard layout, locale,
-      reduced motion, screen reader, theme tokens (light/dark), white-on-accent.
-      _Skeleton landed: wallpaper + clock, user dropdown + Other user, password
+      reduced motion, screen reader, theme tokens (light/dark), dark ink on
+      bright accent fills.
+      _Skeleton landed: wallpaper + clock, user dropdown + Other user with
+      the account picture, password
       + multi-prompt PAM conversation, power buttons, theme tokens, i18n,
-      `--demo` (no greetd), `/etc/metis/greeter.json`. Still to do: keyboard
+      `--demo` (no greetd), `/etc/metis/greeter.json`. Sign-in buttons use dark
+      labels on cyan, and a successful sign-in fades the greeter to black.
+      Settings → Background → Login screen sets the greeter picture, colour,
+      or gradient via `metis-authctl greeter-background`. Picture copies live
+      in `/var/lib/metis/greeter`; `/var/lib/metis` is traversable (`0755`) so
+      the greeter user can open them, while `auth/` stays `0700`.
+      Still to do: keyboard
       layout, locale picker, reduced motion, screen reader pass, packaging._
 - [ ] **Greeter host** — `cage` behind a flag first; then
       `metis-compositor --greeter` (wallpaper, one surface, no bar/IPC/RUDP).
@@ -3066,6 +3079,12 @@ Opened **2026-12-23**. Full design: ADR
       `/etc/greetd/config.toml` example, `/etc/pam.d/metis-greeter`
       (`stage-fhs.sh` `PAM_FLAVOR`), `greeter` user + polkit power rule;
       never auto-disable GDM/SDDM; `check-arch-pkgbuilds.sh`.
+      _Landed: `/etc/pam.d/metis-greeter` (local passwords, rendered by
+      `metis-authctl render-stack` for debian / arch, a conffile / `backup=`),
+      NixOS `security.pam.services.metis-greeter` from
+      `programs.metis.greeter.signIn.{mode,idp}`, greetd example with
+      `service = "metis-greeter"`. Still to do: separate package, `greeter`
+      user + power rule._
 
 ### G3. `pam_metis` core (Rust port)
 
@@ -3106,22 +3125,75 @@ Opened **2026-12-23**. Full design: ADR
       upstream test matrix once G0's read-through is done._
 - [ ] **Attribution** — `pam-metis/THIRD_PARTY_NOTICES.md` with the NCSA MIT
       notice (landed); installing it to the package licence dir is still to do.
-- [ ] **Not in this slice** — method picker / `PAM_IGNORE` fallthrough,
-      provisioning, offline PIN, rate limiter, session-phase keyring hand-off
-      (G4/G5; `acct_mgmt` and the session hooks return `PAM_IGNORE`).
+- [x] **Method picker / `PAM_IGNORE` fallthrough** — when `methods` lists
+      both `local` and the IdP, `pam_metis` asks `select_method` (text prompt
+      without `ui=metis`); local returns `PAM_IGNORE` for the
+      `[success=done ignore=ignore authinfo_unavail=ignore default=die]` stack.
+- [ ] **Not in this slice** — provisioning, offline PIN, rate limiter,
+      session-phase keyring hand-off (G5; `acct_mgmt` and the session hooks
+      return `PAM_IGNORE`).
 
 ### G4. IdP sign-in UX
 
 - [ ] **`/etc/metis/auth.json`** — `metis-config::auth` schema (methods,
       policy, branding, idps, provisioning, offline), converging migrations,
       atomic writes, discovery cache under `/var/cache/metis/auth/`.
+      _Landed: `metis-config::auth` (`AuthMode` local / local+IdP / IdP,
+      `methods`, `default_method`, `managed`, `policy`, `idps`; unknown keys
+      preserved; legacy files without `methods` = IdP only). Atomic, backed-up
+      writes live in `metis-authctl`. Still to do: branding, provisioning,
+      offline, discovery cache._
+- [x] **Admin setup (`metis-authctl` + Settings → Sign-in & Identity)** —
+      three modes, per-flavour managed PAM stack, transactional apply with
+      backups / rollback / undo, lockout guard for IdP only, greetd `service`
+      opt-in, NixOS snippet, polkit action per verb, Test sign-in, account
+      links, CLI for SSH. ADR § Sign-in modes.
+      _Landed: **Metis login screen** card + `metis-authctl login-screen`
+      (detect greetd / cage / metis-greeter, install via apt / pacman, set up
+      `/etc/greetd/config.toml` through the transactional apply, switch the
+      `display-manager.service` alias on / off remembering the previous DM in
+      `/var/lib/metis/login-screen.json`, polkit `org.metis.auth.login-screen`).
+      First real-hardware boot crash-looped: cage 0.2.1 aborted because the
+      greeter requested fullscreen before map. Fixed by fullscreening on map.
+      greetd login also hid the GNOME login keyring behind an empty Metis
+      vault, so Chrome lost saved logins; the greeter PAM stack now unlocks
+      that keyring and the session keeps it. The greeter also draws a 24 px
+      Adwaita cursor (GTK 4.22's builtin fallback was oversized on cage 0.2.1,
+      which lacks cursor-shape), keeps circular power-button hover, and sends
+      cage logs to the
+      journal. The user dropdown and password box use the Metis raised-surface
+      colours instead of GTK's default dark gray. After sign-in the greeter fades to black and `metis-session`
+      paints the console black so compositor logs stay off the VT. The card
+      shows the selected user’s Metis/GDM picture as a small circle above
+      the hostname, and the 24 px pointer stays sized while the user list
+      is open and over the Okta page (the page cursor is hidden so only the
+      24 px pointer is drawn). Still to
+      do: a second greetd boot on this machine and in the
+      VMs._
 - [ ] **Method picker + username** — enabled methods only, `allowed_domains`
       check before any network call, last-used per user.
+      _Landed: icon buttons (key / IdP `icon`) on the login card when the mode is
+      local + IdP, preselecting `default_method`; the choice answers
+      `select_method` directly. Still to do: last-used per user (the greeter
+      cannot write `/etc`), `allowed_domains` hint on the username._
 - [ ] **Slide-out IdP panel** — `Revealer` + web view at
       `verification_uri_complete`, QR, user code, countdown, cancel, errors
       (denied / expired / wrong account / offline) + **Use local sign-in**.
       Okta never sends `access_denied` (refusal looks like expiry), so the
       expired message must also suggest checking app access.
+      _Landed without the web view: slide-out panel with QR, URL, code + copy,
+      countdown resynced from `waiting`, Cancel and **Use password instead**;
+      `pam_metis` error text shown on failure; `--demo` scripts an Okta
+      approval. Web view landed: WebKitGTK 6 page at the approval URL (factor
+      picker / Okta Verify push in the panel), **Use another device** for the
+      QR page, `idp_web_view` / `METIS_GREETER_NO_WEBVIEW` to turn it off,
+      `webview` cargo feature. Greeter path is now authorization-code + PKCE
+      with `login_hint`; the web view intercepts `com.metis.greeter:/callback`
+      and **Use another device** starts the device flow. When the identifier
+      field is showing, the greeter fills it from the linked email and
+      continues if it already matches. Still to do:
+      per-error copy, Escape while the page has focus, test under real
+      greetd + cage (register the redirect URI on the Okta app first)._
 - [ ] **Okta + generic OIDC end to end** on the Arch VM and Ubuntu 26.04.
 - [ ] **YubiKey** — `pam_u2f` path, "Touch your security key" + PIN states;
       enrolment in Settings → Users.
@@ -3132,19 +3204,22 @@ Opened **2026-12-23**. Full design: ADR
 - [ ] **Provisioning** — create user on first IdP login (locked password,
       skel home, default groups), `admin_groups` → `sudo`/`wheel` (and removal),
       `/var/lib/metis/auth/users.json` with `sub` binding.
-- [ ] **Self-link** — Settings → Users "Link work or school account": device
-      flow as the logged-in user; polkit helper (`org.metis.auth.link-self`)
-      verifies with `metis-oidc` and writes the `sub` binding to `users.json`;
-      Unlink; `allow_self_link` policy. Never a typed email (ADR § Self-link).
+- [x] **Self-link** — Settings → Users "Link work or school account": device
+      flow as the logged-in user; polkit helper (`org.metis.auth.link-self`,
+      `auth_self`) re-verifies the ID token with `metis-oidc` and writes the
+      `sub` binding to `users.json`; Unlink; `allow_self_link` policy. Never a
+      typed email (ADR § Self-link).
 - [ ] **Offline PIN** — Argon2id verifier, `offline.max_days`, lockout/backoff.
 - [ ] **Keyring auto-unlock** — `pam_metis` session phase hands password/PIN to
       `metis-secretsd` over a peer-cred-checked one-shot socket; no more
       "Unlock Metis keyring" prompt after login (local users too). Update
       `docs/decisions/secret-service-provider.md`.
 - [ ] **Settings → Work or school account** — add/remove IdP, Test sign-in,
-      methods, branding, offline policy, IdP user list; writes via
-      `metis-remote` polkit actions `org.metis.auth.configure` /
-      `org.metis.auth.manage-users`; read-only when `managed: true`.
+      methods, branding, offline policy, IdP user list; read-only when
+      `managed: true`. _Landed as Settings → Sign-in & Identity (IdP form,
+      Test sign-in, modes, links, read-only when managed) writing through
+      `pkexec metis-authctl` instead of `metis-remote`. Still to do:
+      branding, offline policy, IdP user list._
 
 ### G6. Parity + Entra
 

@@ -8,10 +8,13 @@
 //!
 //! 1. configuration and link table (unusable → [`Verdict::Unavailable`], so
 //!    the PAM stack can fall through to another method),
+//!    When `methods` enables local passwords too, ask which method first
+//!    (`select_method`); local → [`Verdict::UseLocal`] (`PAM_IGNORE`).
 //! 2. pre-flight on the typed name, *before* any network call,
-//! 3. discovery and device code,
-//! 4. show the URL and code (rich prompt for the greeter, text otherwise),
-//! 5. poll until approved, denied, expired or cancelled,
+//! 3. discovery, then either the greeter authorize page (auth-code + PKCE
+//!    + `login_hint`) or the device flow (TTY, or **Use another device**),
+//! 4. wait for the greeter redirect, or poll the device code,
+//! 5. stop on approval, denial, expiry or cancel,
 //! 6. verify the ID token (signature, issuer, audience, freshness, MFA) and
 //!    the group policy,
 //! 7. map the identity to a local account and set `PAM_USER`.
@@ -19,12 +22,15 @@
 use std::time::Duration;
 
 use metis_oidc::OidcError;
-use metis_oidc::device::{DeviceAuthorization, DeviceFlow, PollOutcome};
-use metis_oidc::discovery::discover;
+use metis_oidc::authorize::AuthCode;
+use metis_oidc::device::{DeviceAuthorization, DeviceFlow, PollOutcome, TokenSet};
+use metis_oidc::discovery::{ProviderMetadata, discover};
 use metis_oidc::http::HttpClient;
 use metis_oidc::jwt::{JwksCache, VerifiedIdentity, VerifyPolicy, verify_id_token};
-use metis_oidc::mapping::{MappedVia, is_valid_username, map_identity};
-use metis_protocol::auth_prompt::{AuthAnswer, AuthPrompt, DeviceAction, encode, sanitize_display};
+use metis_oidc::mapping::{LinkTable, MappedVia, is_valid_username, map_identity};
+use metis_protocol::auth_prompt::{
+    AuthAnswer, AuthPrompt, DeviceAction, GREETER_REDIRECT_URI, encode, sanitize_display,
+};
 use zeroize::Zeroizing;
 
 use crate::args::ModuleArgs;
@@ -88,6 +94,9 @@ pub enum Verdict {
     Success,
     /// Module not usable here (no or bad configuration): `PAM_AUTHINFO_UNAVAIL`.
     Unavailable,
+    /// The user picked the local password: `PAM_IGNORE`, so a jump stack
+    /// (`[success=done ignore=ignore default=die]`) runs `pam_unix` next.
+    UseLocal,
     /// Anything else: `PAM_AUTH_ERR`.
     Failed,
 }
@@ -217,6 +226,29 @@ pub fn authenticate(settings: &Settings, env: &mut Env<'_>) -> Verdict {
             return Verdict::Unavailable;
         }
     };
+    if cfg.offers_local() {
+        match choose_method(env, args, &cfg) {
+            Ok(Method::Idp) => {}
+            Ok(Method::Local) => {
+                env.audit.log(
+                    Level::Info,
+                    &format!("local password chosen idp={}", cfg.idp_name),
+                );
+                return Verdict::UseLocal;
+            }
+            Err(failure) => {
+                env.audit.log(
+                    Level::Info,
+                    &format!(
+                        "sign-in failed idp={} reason={}",
+                        cfg.idp_name,
+                        failure.code()
+                    ),
+                );
+                return Verdict::Failed;
+            }
+        }
+    }
     let link_table = match links::load(&args.links, settings.file_owner) {
         Ok(table) => table,
         Err(err) => {
@@ -320,68 +352,37 @@ fn sign_in(
         }
     }
 
-    // 3. Discovery and device code.
+    // 3. Discovery, then either the greeter authorize page or the device flow.
     let http = env.http;
     let metadata = discover(http, &idp.issuer, &idp.extra_endpoint_hosts).map_err(|e| {
         debug_log(env, args, &format!("discovery failed: {e}"));
         Failure::Discovery
     })?;
-    let limit = Duration::from_secs(idp.max_poll_seconds);
-    let mut flow = DeviceFlow::start(
-        http,
-        &metadata,
-        &idp.client_id,
-        &idp.scopes,
-        idp.use_pkce,
-        limit,
-    )
-    .map_err(|e| {
-        debug_log(env, args, &format!("device authorization failed: {e}"));
-        Failure::Provider
-    })?;
-    let wait_secs = flow.authorization().expires_in.min(idp.max_poll_seconds);
-
-    // 4. Tell the user what to do.
     let label = idp.label.as_deref().unwrap_or("your identity provider");
-    present(env, args, label, flow.authorization(), wait_secs)?;
-
-    // 5. Poll.
-    let mut left = wait_secs;
-    let mut conversation_lost = false;
-    let polled = {
-        let mut wait = |pause: Duration| {
-            if args.ui_metis
-                && let Ok(line) = encode(&AuthPrompt::Waiting {
-                    message: "Waiting for approval".into(),
-                    seconds_left: Some(left),
-                })
-                && env.conv.notify(Notice::Info, &line).is_err()
-            {
-                conversation_lost = true;
-                return false;
+    let hint = login_hint(&typed, link_table);
+    let (tokens, started_unix, nonce) =
+        if args.ui_metis && metadata.authorization_endpoint.is_some() {
+            match browser_sign_in(env, args, idp, &metadata, label, hint.as_deref())? {
+                BrowserResult::Tokens {
+                    tokens,
+                    started_unix,
+                    nonce,
+                } => (tokens, started_unix, Some(nonce)),
+                BrowserResult::UseDevice => {
+                    let (tokens, started) = device_sign_in(env, args, idp, &metadata, label)?;
+                    (tokens, started, None)
+                }
             }
-            env.host.sleep(pause);
-            left = left.saturating_sub(pause.as_secs());
-            true
+        } else {
+            let (tokens, started) = device_sign_in(env, args, idp, &metadata, label)?;
+            (tokens, started, None)
         };
-        flow.poll(&mut wait)
-    };
-    let outcome = polled.map_err(|e| {
-        debug_log(env, args, &format!("polling failed: {e}"));
-        Failure::Provider
-    })?;
-    let tokens = match outcome {
-        PollOutcome::Approved(tokens) => tokens,
-        PollOutcome::Denied => return Err(Failure::Denied),
-        PollOutcome::Expired => return Err(Failure::Expired),
-        PollOutcome::Cancelled if conversation_lost => return Err(Failure::Conversation),
-        PollOutcome::Cancelled => return Err(Failure::Cancelled),
-    };
 
     // 6. Verify.
     let mut policy = VerifyPolicy::new(&idp.issuer, &idp.client_id);
     policy.require_mfa = cfg.require_mfa;
-    policy.not_authenticated_before = idp.require_fresh_auth.then(|| flow.started_unix());
+    policy.not_authenticated_before = idp.require_fresh_auth.then_some(started_unix);
+    policy.expected_nonce = nonce;
     let identity = verify_id_token(
         http,
         &metadata,
@@ -434,11 +435,146 @@ fn sign_in(
     if !env.host.set_user(&mapped.local_user) {
         return Err(Failure::Internal("cannot set PAM_USER"));
     }
+    if mapped.via == MappedVia::Link
+        && let Some(email) = identity
+            .email
+            .as_deref()
+            .or(identity.preferred_username.as_deref())
+        && let Err(err) = links::remember_email(
+            &settings.args.links,
+            settings.file_owner,
+            &mapped.local_user,
+            email,
+        )
+    {
+        debug_log(env, args, &format!("could not store login hint: {err}"));
+    }
     Ok(SignedIn {
         local_user: mapped.local_user,
         via: mapped.via,
         mfa: identity.amr.iter().any(|m| m == "mfa"),
     })
+}
+
+fn login_hint(typed: &Typed, links: &LinkTable) -> Option<String> {
+    match typed {
+        Typed::Email(email) => Some(email.clone()),
+        Typed::Local(name) => links.get(name).and_then(|link| link.email.clone()),
+    }
+}
+
+enum BrowserResult {
+    Tokens {
+        tokens: TokenSet,
+        started_unix: u64,
+        nonce: String,
+    },
+    UseDevice,
+}
+
+fn browser_sign_in(
+    env: &mut Env<'_>,
+    args: &ModuleArgs,
+    idp: &metis_oidc::config::IdpConfig,
+    metadata: &ProviderMetadata,
+    label: &str,
+    login_hint: Option<&str>,
+) -> Result<BrowserResult, Failure> {
+    let flow = AuthCode::start(
+        metadata,
+        &idp.client_id,
+        &idp.scopes,
+        login_hint,
+        idp.require_fresh_auth,
+    )
+    .map_err(|e| {
+        debug_log(env, args, &format!("authorize URL failed: {e}"));
+        Failure::Provider
+    })?;
+    let line = encode(&AuthPrompt::BrowserSignIn {
+        url: flow.authorize_url.clone(),
+        redirect_uri: GREETER_REDIRECT_URI.into(),
+        expires_in: idp.max_poll_seconds,
+        idp_label: Some(label.to_string()),
+        login_hint: login_hint.map(str::to_string),
+    })
+    .map_err(|_| Failure::Internal("cannot encode the browser_sign_in prompt"))?;
+    let answer = env
+        .conv
+        .prompt_visible(&line)
+        .map_err(|_| Failure::Conversation)?;
+    match AuthAnswer::parse(&answer) {
+        AuthAnswer::Authorization { code, state } => {
+            let tokens = flow.redeem(env.http, &code, &state).map_err(|e| {
+                debug_log(env, args, &format!("token exchange failed: {e}"));
+                Failure::Provider
+            })?;
+            Ok(BrowserResult::Tokens {
+                tokens,
+                started_unix: flow.started_unix(),
+                nonce: flow.nonce,
+            })
+        }
+        AuthAnswer::UseDevice => Ok(BrowserResult::UseDevice),
+        _ => Err(Failure::Cancelled),
+    }
+}
+
+fn device_sign_in(
+    env: &mut Env<'_>,
+    args: &ModuleArgs,
+    idp: &metis_oidc::config::IdpConfig,
+    metadata: &ProviderMetadata,
+    label: &str,
+) -> Result<(TokenSet, u64), Failure> {
+    let limit = Duration::from_secs(idp.max_poll_seconds);
+    let mut flow = DeviceFlow::start(
+        env.http,
+        metadata,
+        &idp.client_id,
+        &idp.scopes,
+        idp.use_pkce,
+        limit,
+    )
+    .map_err(|e| {
+        debug_log(env, args, &format!("device authorization failed: {e}"));
+        Failure::Provider
+    })?;
+    let wait_secs = flow.authorization().expires_in.min(idp.max_poll_seconds);
+    present(env, args, label, flow.authorization(), wait_secs)?;
+
+    let mut left = wait_secs;
+    let mut conversation_lost = false;
+    let polled = {
+        let mut wait = |pause: Duration| {
+            if args.ui_metis
+                && let Ok(line) = encode(&AuthPrompt::Waiting {
+                    message: "Waiting for approval".into(),
+                    seconds_left: Some(left),
+                })
+                && env.conv.notify(Notice::Info, &line).is_err()
+            {
+                conversation_lost = true;
+                return false;
+            }
+            env.host.sleep(pause);
+            left = left.saturating_sub(pause.as_secs());
+            true
+        };
+        flow.poll(&mut wait)
+    };
+    let outcome = polled.map_err(|e| {
+        debug_log(env, args, &format!("polling failed: {e}"));
+        Failure::Provider
+    })?;
+    let tokens = match outcome {
+        PollOutcome::Approved(tokens) => tokens,
+        PollOutcome::Denied => return Err(Failure::Denied),
+        PollOutcome::Expired => return Err(Failure::Expired),
+        PollOutcome::Cancelled if conversation_lost => return Err(Failure::Conversation),
+        PollOutcome::Cancelled => return Err(Failure::Cancelled),
+    };
+    Ok((tokens, flow.started_unix()))
 }
 
 fn identity_has_name(identity: &VerifiedIdentity, claim_field: &str, wanted: &str) -> bool {
@@ -450,6 +586,76 @@ fn identity_has_name(identity: &VerifiedIdentity, claim_field: &str, wanted: &st
     .into_iter()
     .flatten()
     .any(|have| have.eq_ignore_ascii_case(wanted))
+}
+
+enum Method {
+    Local,
+    Idp,
+}
+
+/// 1b. Local + IdP stacks: ask first, before any name check or network call.
+/// Anything but a clear answer is a cancel.
+fn choose_method(
+    env: &mut Env<'_>,
+    args: &ModuleArgs,
+    cfg: &AuthConfig,
+) -> Result<Method, Failure> {
+    let idp = cfg.idp_name.as_str();
+    if args.ui_metis {
+        let default = if cfg.default_is_local() {
+            config::LOCAL_METHOD
+        } else {
+            idp
+        };
+        let line = encode(&AuthPrompt::SelectMethod {
+            methods: vec![config::LOCAL_METHOD.into(), idp.into()],
+            default: Some(default.into()),
+        })
+        .map_err(|_| Failure::Internal("cannot encode the select_method prompt"))?;
+        let answer = env
+            .conv
+            .prompt_visible(&line)
+            .map_err(|_| Failure::Conversation)?;
+        return match AuthAnswer::parse(&answer) {
+            AuthAnswer::Method(m) if m == config::LOCAL_METHOD => Ok(Method::Local),
+            AuthAnswer::Method(m) if m == idp => Ok(Method::Idp),
+            _ => Err(Failure::Cancelled),
+        };
+    }
+
+    let label = sanitize_display(cfg.idp.label.as_deref().unwrap_or(idp), 64);
+    let (choices, default_local) = if cfg.default_is_local() {
+        (format!("{idp}/LOCAL"), true)
+    } else {
+        (format!("{}/local", idp.to_uppercase()), false)
+    };
+    let answer = env
+        .conv
+        .prompt_visible(&format!(
+            "Sign in with {label} or a local password? [{choices}]: "
+        ))
+        .map_err(|_| Failure::Conversation)?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        return Ok(if default_local {
+            Method::Local
+        } else {
+            Method::Idp
+        });
+    }
+    if answer.eq_ignore_ascii_case(config::LOCAL_METHOD) || answer.eq_ignore_ascii_case("l") {
+        Ok(Method::Local)
+    } else if answer.eq_ignore_ascii_case(idp)
+        || cfg
+            .idp
+            .label
+            .as_deref()
+            .is_some_and(|l| answer.eq_ignore_ascii_case(l.trim()))
+    {
+        Ok(Method::Idp)
+    } else {
+        Err(Failure::Cancelled)
+    }
 }
 
 fn present(

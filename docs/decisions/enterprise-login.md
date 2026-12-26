@@ -9,7 +9,7 @@
 [`metis-compositor/src/lock.rs`](../../metis-os-workspace/metis-compositor/src/lock.rs),
 [`assets/pam-metis`](../../metis-os-workspace/assets/pam-metis),
 [`docs/RUDP_CLIENT.md`](../RUDP_CLIENT.md),
-[`docs/OKTA_SETUP.md`](../OKTA_SETUP.md) (Okta app + policies, verified device flow)
+[`docs/OKTA_SETUP.md`](../OKTA_SETUP.md) (Okta app + policies, greeter auth-code + device-flow fallback)
 
 ## Question
 
@@ -42,29 +42,44 @@ where does the IdP logic live?
    (GPL-3.0) is a **behaviour reference only** — no code is copied.
 3. **Write `pam_metis`** (MIT, Rust `cdylib` PAM module): a **Rust port of
    [`ncsa/pam_oidc_device`](https://github.com/ncsa/pam_oidc_device)** (MIT,
-   C), extended with Metis features. It runs the **OAuth 2.0 Device
-   Authorization Grant** (RFC 8628) against Okta / Entra / any OIDC provider,
-   plus method selection, user provisioning, and offline login.
-4. **The slide-out web view only opens the IdP's approval page**
-   (`verification_uri_complete`). The PAM module (root) polls the token
-   endpoint and validates the result. The greeter never sees tokens, codes
-   for redemption, or client secrets, so a compromised greeter or web view
-   cannot sign anyone in. A QR code of the same URL is shown alongside, so the
-   user can approve on a phone instead.
+   C), extended with Metis features. At the greeter it runs authorization-code
+   + PKCE against Okta / Entra / any OIDC provider; TTY and **Use another
+   device** keep the **OAuth 2.0 Device Authorization Grant** (RFC 8628).
+   Method selection, user provisioning, and offline login stay in the module.
+4. **The slide-out web view opens the IdP authorize page** (with
+   `login_hint` when known) and returns the redirect code. The PAM module
+   (root) keeps the PKCE verifier, redeems the code and validates the ID
+   token. A stolen code cannot be redeemed without the verifier. **Use
+   another device** starts the device flow and shows a QR code.
 5. **One conversation engine** (`metis-auth` crate) replaces the three
    password-only `pam_check` copies, so the greeter, lock screen, Metis Remote
    and `metis-secretsd` all speak the same interactive protocol.
 
-### Why the device flow (not authorization-code capture in the web view)
+### Why the greeter uses authorization-code + PKCE
 
-| | Device flow + web view (chosen) | Auth-code + PKCE captured by web view |
+The device flow is the right grant for a TTY and for Settings / probe, but
+it is the wrong greeter UX: Okta treats every login as **Activate a device**,
+then authenticates, and there is no `login_hint`, so a linked account still
+types the Okta username. The greeter therefore uses the authorization-code
+grant with PKCE:
+
+| | Greeter: auth-code + PKCE | TTY / fallback: device flow |
 |---|---|---|
-| Who talks to the token endpoint | `pam_metis` (root) | `pam_metis` (root), but the greeter relays the code |
-| What the greeter/web view holds | Nothing secret | A redeemable code (safe only with PKCE verifier kept in root) |
-| Redirect interception in WebKit | Not needed | Required (loopback / custom scheme) |
-| Phone approval fallback | Free (QR of the same URL) | Separate flow |
-| Prior art to port | `pam_oidc_device` | None suitable |
-| Weakness | Device-code phishing; some Entra tenants block the flow | More moving parts in the greeter |
+| Who talks to the token endpoint | `pam_metis` (root) | `pam_metis` (root) |
+| What the greeter holds | A redeemable code; the PKCE verifier, `state` and `nonce` stay in PAM | Nothing secret |
+| Redirect | Custom URI `com.metis.greeter:/callback`, intercepted in the web view | Not needed |
+| Username | Sent as `login_hint` from the typed email or the linked email in `users.json` | User types it on Okta |
+| MFA | Whatever the Okta app policy requires (password + Okta Verify, or passwordless push) | Same, after activating the device code |
+| Phone fallback | **Use another device** starts the device flow | QR of the approval URL |
+
+Metis never collects the Okta password on the login card and never uses the
+password grant (ROPC). The local password field is only for local PAM.
+Okta's own page asks for a password and/or Okta Verify according to the
+app sign-in policy.
+
+The first login after a link may still ask Okta for the username: existing
+`users.json` rows have no stored email until a successful sign-in (or a
+self-link) writes one.
 
 Entra tenants that block device-code flow via Conditional Access, or require
 **compliant / registered devices**, are served by **Himmelblau** instead (see
@@ -76,6 +91,9 @@ Entra tenants that block device-code flow via Conditional Access, or require
 
 - Fast cold start (local login must not wait on network or WebKit).
 - Metis look: wallpaper, clock, theme tokens (light/dark), i18n, accessibility.
+  The login wallpaper is set in Settings → Background → Login screen
+  (`/etc/metis/greeter.json`; pictures copied to `/var/lib/metis/greeter`,
+  which the greeter user can read because `/var/lib/metis` is traversable).
 - Methods: Local password, YubiKey (FIDO2/U2F), Okta, Entra, generic OIDC.
 - Enterprise basics: branding, legal banner, managed config, audit logs,
   offline login for laptops, break-glass local login.
@@ -107,7 +125,7 @@ Entra tenants that block device-code flow via Conditional Access, or require
 │  pam_u2f    │    │      └─ key-touch, PIN, offline states          │
 │  pam_unix…  │    └───────────────────────────────────────────────┘
 └──────┬──────┘
-       │ HTTPS (rustls): device auth, token poll, JWKS, userinfo
+       │ HTTPS (rustls): authorize / device auth, token, JWKS, userinfo
        ▼
   Okta / Entra / OIDC IdP
 ```
@@ -119,7 +137,7 @@ Entra tenants that block device-code flow via Conditional Access, or require
 | Greeter mode | `metis-compositor --greeter` | `greeter` | Minimal compositor: wallpaper, one layer surface, input, outputs; no bar/windows/IPC bus/RUDP |
 | greetd protocol | `metis-protocol::greetd` | — | Our MIT implementation of greetd IPC |
 | `metis-auth` | new crate `metis-auth/` | caller | Interactive PAM conversation engine + JSON prompt schema; replaces `pam_check` copies |
-| `pam_metis` | new crate `pam-metis/` (`cdylib`, `pam_metis.so`) | root (inside greetd / compositor / host) | Method dispatch, device flow, token/claim validation, user mapping/provisioning, offline cache |
+| `pam_metis` | new crate `pam-metis/` (`cdylib`, `pam_metis.so`) | root (inside greetd / compositor / host) | Method dispatch, greeter auth-code + device-flow fallback, token/claim validation, user mapping/provisioning, offline cache |
 | `auth.json` | `/etc/metis/auth.json` + `metis-config::auth` | root-owned, world-readable minus secrets | Enabled methods, IdP settings, policy, branding |
 | Secrets | `/etc/metis/auth.d/<idp>.secret` (0600) | root | Optional `client_secret` for confidential clients |
 | Settings page | `metis-settings` → **Work or school account** | user + polkit | Enrol IdPs, write `auth.json` through `metis-remote` |
@@ -130,7 +148,7 @@ Entra tenants that block device-code flow via Conditional Access, or require
 |---|---|---|---|
 | Local | `pam_metis` returns "use local" → `pam_unix` (`system-auth` / `common-auth`) | Password field | Always available as break-glass unless policy disables it per user group |
 | YubiKey | `pam_metis` → `pam_u2f` (FIDO2) | "Touch your security key" animation; PIN prompt if the key asks | Optional second factor after password, or passwordless; enrol in Settings → Users |
-| Okta | `pam_metis` device flow | Email → slide-out web view + QR, countdown, waiting state | Okta app: **Native**, grant types *Device Authorization* (+ refresh); PKCE |
+| Okta | `pam_metis` auth-code + PKCE at the greeter; device flow on TTY and **Use another device** | Slide-out web view of Okta's sign-in page (`login_hint` from the linked email); QR fallback | Okta app: **Native**, grant types *Authorization Code* + *Device Authorization*; redirect `com.metis.greeter:/callback`; PKCE |
 | Entra (device flow) | `pam_metis` device flow | Same as Okta | For tenants that allow device-code flow |
 | Entra (managed devices) | **Himmelblau** PAM/NSS (`pam_himmelblau`) | Same JSON prompt renderer for its messages | Conditional Access, device compliance, Hello PIN, Intune |
 | Generic OIDC | `pam_metis` device flow | Same as Okta | Keycloak, Auth0, Google Workspace (where device flow is enabled) |
@@ -152,15 +170,38 @@ device-code phishing, and many tenants do. So Entra has two modes in
 2. **User tile / "Other user"** — local users with UID ≥ 1000 read from
    `/etc/passwd` (no AccountsService D-Bus dependency), plus recently signed-in
    IdP users from a greeter-readable list (names + avatars only, no secrets).
-3. **Method picker** — segmented control: *Local · YubiKey · Okta · Entra*,
-   only enabled methods; default from `auth.json` and last-used per user.
-4. **Username** — for IdP methods, an email field with domain hint
-   (`login_hint`), validated against `allowed_domains` before any network call.
+   The card shows the selected user’s picture as a small circle above the
+   hostname, from `~/.face`, `~/.face.icon`, or
+   `/var/lib/AccountsService/icons/<username>` (the same files Metis
+   Settings and GDM use).
+3. **Method picker** — a row of icon buttons (glyph over a short caption;
+   tooltip and accessible label spell out "Sign in with Okta"): key for
+   passwords, the IdP's `icon` (or a generic organisation icon), later a
+   security key. Only enabled methods; default from `auth.json` and last-used
+   per user. `icon` is a Freedesktop icon name or an absolute `.svg`/`.png`
+   path (`metis_config::auth::valid_icon`: no `..`, size-capped at load, falls
+   back to the generic icon). Metis ships no vendor logos; admins supply theirs,
+   and file logos sit on a white badge so they stay legible on the accent fill.
+4. **Username** — the selected local account (or a typed email) is enough.
+   `pam_metis` sends the linked or typed email as `login_hint`. Typed emails
+   are validated against `allowed_domains` before any network call. If Okta
+   still shows the identifier field, the web view fills it from that hint
+   and continues when the field already holds the same account.
 5. **IdP panel** — slides out from the login card (GTK `Revealer`, 250 ms,
    respects reduced-motion). Contains:
-   - WebKitGTK 6 web view at `verification_uri_complete` (code prefilled),
-   - a QR code of the same URL ("or scan with your phone"),
-   - the user code in large monospace text, the countdown, and a Cancel button.
+   - WebKitGTK 6 web view at the authorize URL, so the user signs in and
+     picks a factor (password if the Okta policy asks, Okta Verify push,
+     code, …) right on the login screen,
+   - **Use another device** starts the device flow and shows the QR code,
+     URL and user code; **Back to sign-in page** returns with the page
+     state kept,
+   - the countdown, **Use password instead** and Cancel.
+
+   The panel falls back to the QR page alone when the greeter was built
+   without the `webview` cargo feature (on by default), `/etc/metis/greeter.json`
+   sets `"idp_web_view": false`, `METIS_GREETER_NO_WEBVIEW=1` is set, the
+   approval URL is outside the allow-list, or the page fails to load (the
+   reason is shown above the QR code).
 6. **Waiting / success / failure** — spinner while polling; inline errors
    (denied, expired, wrong account, offline) with **Try again** and **Use local
    sign-in** (if allowed).
@@ -170,7 +211,14 @@ device-code phishing, and many tenants do. So Entra has two modes in
 Other requirements:
 
 - Theme tokens from `metis-config` (`themes/light.json` / `dark.json`, system
-  default from `/etc/metis/greeter.json`); white text on accent fills.
+  default from `/etc/metis/greeter.json`); dark ink on bright accent fills
+  (cyan) and white ink on dark accents. The user dropdown, password box, and
+  user-list popup use the raised surface and border tokens.
+- Pointer: Adwaita at 24 px, loaded by the greeter, including while the
+  user-list popover is open and over the Okta web view. The page cursor is
+  hidden and the greeter draws the single 24 px pointer, using the page's
+  hover role for hand and text. GTK 4.22 needs `wp_cursor_shape_v1`, which
+  cage 0.2.1 does not provide.
 - `metis-i18n` with the system locale; keyboard layout switcher.
 - Accessibility: screen reader (AT-SPI in the greeter session), high contrast,
   large text, on-screen keyboard toggle.
@@ -184,13 +232,25 @@ Other requirements:
 
 - Created lazily only when an IdP method is chosen (local login never loads WebKit).
 - **Ephemeral** `NetworkSession` (no disk cookies/cache); destroyed after each attempt.
-- Navigation allow-list from `auth.json` (`idp.web_allowed_hosts`) enforced in
-  `decide-policy`; anything else is blocked and logged.
-- Deny: new windows/pop-ups, downloads, file chooser, print, context menu,
-  developer extras, geolocation, notifications, media capture, clipboard read.
-- WebKit's bubblewrap sandbox enabled (fail closed if unavailable).
-- No custom URI schemes, no JavaScript bridges, no `file://`.
+- Navigation allow-list enforced in `decide-policy`: https only, on the
+  issuer host, the approval / authorize URL's host and
+  `idps.<name>.web_allowed_hosts` (validated DNS names, at most 16; port 443
+  only, no userinfo). The greeter callback `com.metis.greeter:/callback` is
+  intercepted and is not loaded. Anything else is blocked and logged. Only
+  blocks the user caused (a click) show a note; background frames (Okta
+  loads `login.okta.com/discovery/iframe.html`) are blocked quietly, which
+  Okta tolerates.
+- Deny: new windows/pop-ups, downloads, file chooser, print, fullscreen,
+  context menu, developer extras, permission requests (geolocation, media
+  capture, notifications), clipboard access, WebGL, WebRTC, encrypted media;
+  responses whose MIME type WebKit can't display are refused.
+- WebKitGTK 6 always runs web content in its bubblewrap sandbox; the greeter
+  never sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`.
+- No JavaScript bridges, no `file://`. The only extra URI is the greeter
+  callback above.
 - TLS errors are fatal (no "proceed anyway").
+- The web process is terminated when the panel closes (Cancel, **Use password
+  instead**, success or failure).
 - Passkeys/WebAuthn inside WebKitGTK may be unavailable; the QR/phone path is
   the supported fallback and the UI says so.
 
@@ -210,6 +270,7 @@ METIS-AUTH/1 {"type":"select_method","methods":["local","yubikey","okta","entra"
 |---|---|---|---|
 | `select_method` | `PROMPT_ECHO_ON` | `methods[]`, `default` | `{"method":"okta"}` |
 | `username` | `PROMPT_ECHO_ON` | `hint`, `allowed_domains[]` | `{"username":"jane@acme.com"}` |
+| `browser_sign_in` | `PROMPT_ECHO_ON` | `url`, `redirect_uri`, `expires_in`, `idp_label`, `login_hint` | `{"code":"…","state":"…"}` / `{"action":"device_flow"}` / `{"action":"cancel"}` |
 | `device_flow` | `PROMPT_ECHO_ON` | `url`, `url_complete`, `code`, `expires_in`, `idp_label` | `{"action":"continue"}` / `{"action":"cancel"}` |
 | `waiting` | `TEXT_INFO` | `message`, `seconds_left` | — |
 | `touch_key` | `TEXT_INFO` | `message` | — |
@@ -234,9 +295,11 @@ Rules:
 
 The schema lives in `metis-protocol::auth_prompt` (`AuthPrompt`, `AuthAnswer`,
 `decode` / `encode`, `sanitize_display`) so `pam_metis` (encode), `metis-auth`
-and the greeter (decode) share one definition. `device_flow` URLs must be
-`https`, list fields are capped, and a rich prompt sent with the wrong PAM
-style is refused. Fuzz target: `auth_prompt` (`docs/FUZZING.md`).
+and the greeter (decode) share one definition. `device_flow` and
+`browser_sign_in` URLs must be `https`; `browser_sign_in.redirect_uri` must
+be exactly `com.metis.greeter:/callback`. List fields are capped, and a rich
+prompt sent with the wrong PAM style is refused. Fuzz target: `auth_prompt`
+(`docs/FUZZING.md`).
 
 `metis-auth` (landed) exposes a callback-driven API used by every caller:
 
@@ -277,7 +340,7 @@ with a scripted IdP and no libpam; `ffi.rs` is the only file with `unsafe`.
 | Pre-flight | Before any network call the typed name must be a valid local account (unknown names get a 2 s delay and the generic "Sign-in failed.", the same message a rejected sign-in gets) or an e-mail in `allowed_domains`. |
 | Policy | Signature, `iss`, `aud`, `azp`, freshness (`require_fresh_auth`), MFA (`policy.require_mfa` or the IdP's `require_mfa`), and `allowed_groups` against `groups_claim` (default `groups`; Okta needs the `groups` scope and a groups claim on the authorization server, see `docs/OKTA_SETUP.md`). |
 | Mapping | A link in `users.json` beats the claim rule. A typed local name becomes `expect_user`; a typed e-mail must equal the signed-in account's e-mail and sets `PAM_USER` to the mapped account. Claim-rule mapping never reaches accounts below UID 1000 (root, system users): those need an explicit link. The mapped account must exist locally. |
-| Prompts | With `ui=metis`: one `device_flow` prompt (the answer must be `{"action":"continue"}`; anything else cancels), then a `waiting` info per poll interval; each is a round trip, so a UI that went away cancels the poll. Without it: one `TEXT_INFO` with URL, code and a terminal QR, then silent polling. |
+| Prompts | With `ui=metis` and an `authorization_endpoint`: one `browser_sign_in` prompt. The greeter returns the redirect `code`/`state`, or `{"action":"device_flow"}` for **Use another device**. Anything else cancels. Without `ui=metis`: device flow as one `TEXT_INFO` with URL, code and a terminal QR, then silent polling. Device-flow Metis UI is unchanged: `device_flow` then a `waiting` info per poll. |
 | Audit | `pam_syslog` (`authpriv`, tagged with the PAM service): `sign-in succeeded user=… idp=… via=<link or claim_rule> mfa=…` and `sign-in failed user=… idp=… reason=<code>`. Never tokens, device codes, user codes or e-mail addresses (a typed e-mail is logged as `<idp-account>`). |
 | Example stack | `/usr/share/metis/pam.d/metis-okta`: `auth required pam_metis.so ui=metis`, then the distro's account and session includes. **Not** installed to `/etc/pam.d`; `required`, never `sufficient`, so a failed Okta sign-in cannot fall through to a password. The multi-method jump stack below needs the method picker (G4). |
 | Linking | `pam_metis::links::link_account` / `unlink_account`: atomic 0600 writes, idempotent, refuse to bind a `sub` that belongs to another account or to replace an existing account's identity. The Settings / polkit front end (G5) calls them. |
@@ -365,12 +428,101 @@ account  required   pam_metis.so
 account  include    common-account
 session  optional   pam_metis.so          # provisioning, offline cache refresh
 session  include    common-session
+-session optional   pam_gnome_keyring.so auto_start
 ```
+
+The landed stacks also carry `-auth optional pam_gnome_keyring.so` after the
+password check, so a greetd login unlocks an existing GNOME login keyring the
+way GDM did. Without that, Chrome cannot decrypt saved site logins.
 
 The exact jump offsets are generated per flavour by `stage-fhs.sh`
 (`PAM_FLAVOR=debian|arch|none`) and covered by a PAM-stack test using
 `pamtester` in CI containers. **Never** use `sufficient` for `pam_metis`
 (upstream's fail-closed warning applies).
+
+### Sign-in modes and the stacks `metis-authctl` writes (landed, G4 admin slice)
+
+Administrators pick one of three modes (Settings → Sign-in & Identity, or
+`metis-authctl set-mode`). The mode lives in `auth.json` (`methods` +
+`default_method`) and in `/etc/pam.d/metis-greeter`, which `metis-authctl`
+renders from per-flavour templates and marks `# Managed by metis-authctl`.
+YubiKey (`pam_u2f`) is not part of this slice.
+
+| Mode | `auth.json` `methods` | `auth` lines (Debian flavour; Arch uses `auth include system-local-login`) |
+|---|---|---|
+| Local passwords | `["local"]` | `@include common-auth` |
+| Local + IdP | `["local", "okta"]` | `auth [success=done ignore=ignore authinfo_unavail=ignore default=die] pam_metis.so ui=metis idp=okta` then `@include common-auth` |
+| IdP only | `["okta"]` | `auth required pam_metis.so ui=metis idp=okta` |
+
+- **Local + IdP is a jump stack, not `sufficient`.** `pam_metis` sends a
+  `select_method` prompt. Picking the local password returns `PAM_IGNORE`
+  (`ignore=ignore`) so the distro password stack decides; an unusable
+  `auth.json` returns `PAM_AUTHINFO_UNAVAIL` and also falls back to the
+  password stack, so a broken IdP config never locks people out. A failed or
+  cancelled IdP sign-in is `default=die`: it ends the attempt instead of
+  silently trying the password stack with no password. `sufficient` would
+  turn any `pam_metis` error into "try the next module", which is exactly the
+  fail-open upstream warns about.
+- **IdP only** refuses to apply when nobody could sign in (no `claim_regex`
+  and no linked account), unless the CLI caller passes `--confirm-no-local`.
+  Settings never passes it; it also makes the administrator confirm a
+  break-glass path (console / SSH admin) before enabling the mode.
+- A legacy `auth.json` without `methods` means **IdP only with no picker**, in
+  both `metis-config::auth` and `pam_metis`, so pre-existing test setups keep
+  working.
+- The greeter cannot write `/etc`, so it does not remember the last method:
+  it preselects `default_method`. Per-user memory can come later from the
+  greeter's own state directory.
+- **NixOS:** the stack comes from `security.pam.services.metis-greeter`
+  generated by `programs.metis.greeter.signIn.{mode,idp}`. `metis-authctl`
+  only writes `auth.json` there and prints the matching Nix snippet.
+
+### `metis-authctl` (privileged helper)
+
+One small root CLI owns every sign-in write, so Settings, SSH sessions and
+config management use the same code path:
+
+- **Transactional apply:** plan → back up the current files to
+  `/var/lib/metis/auth/backups/<stamp>/` (manifest + blobs, last 10 kept) →
+  atomic writes (`auth.json`, then the PAM stack, then the greetd `service`
+  line when asked) → restore everything on any failure. `rollback` first backs
+  up the current state, so a rollback can itself be undone.
+- **Refusals:** symlinked targets, `"managed": true` (unless `--force`), a
+  hand-edited stack (unless `--force`), a missing `pam_metis.so` for IdP modes,
+  and the IdP-only lockout above.
+- **Polkit:** one `auth_admin` action per verb on `/usr/bin/metis-authctl`
+  (`org.metis.auth.configure`, `.rollback`, `.list-links`, `.manage-links`,
+  `.manage-links.unlink`). Self-link uses `org.metis.auth.link-self` /
+  `.unlink-self` (`auth_self`) and `.my-link` (active session). Settings
+  runs `pkexec metis-authctl … --json`;
+  a successful `apply --json` returns the commit result (`backup`, `changed`).
+  The UI itself never runs as root. After `link` or `unlink`, Settings updates
+  the on-page list from that change instead of running `links` (a second
+  `auth_admin` prompt). Test sign-in maps with that on-page list when it has
+  already been loaded.
+- **greetd:** `configure` only edits `[general] service` (opt-in), so greetd
+  authenticates against `metis-greeter`. Packages never switch the display
+  manager and never disable GDM/SDDM.
+- **Login screen switch** (`metis-authctl login-screen`, polkit
+  `org.metis.auth.login-screen`, Settings card): `status` detects greetd,
+  `cage`, `metis-greeter`, whether greetd starts the greeter, the boot DM (the
+  `display-manager.service` alias) and the remembered previous DM. `install`
+  installs the missing distro packages (`apt-get` / `pacman`; refused on
+  NixOS). `setup` writes `/etc/greetd/config.toml`
+  (`systemd-cat` + cursor env + `cage -s -- metis-greeter`, the distro's
+  greeter user, `service = "metis-greeter"`, existing `vt` kept) plus
+  `auth.json` and the stack through
+  the same backup / rollback apply. `on` records the current DM in
+  `/var/lib/metis/login-screen.json`, disables it and `enable --force`s
+  greetd (rolled back if enabling fails); `off` reverses it and refuses when
+  no previous DM is known. Debian's `/etc/X11/default-display-manager` is kept
+  in step. The running DM is never stopped: the switch applies at the next
+  boot, and the rescue path is `sudo metis-authctl login-screen off` from a
+  TTY. Only an explicit admin action switches; packages still never do.
+- **Test sign-in** (`metis-authctl test`, Settings button) runs the device
+  flow as the calling user with the settings being edited, verifies the ID
+  token exactly like `pam_metis` and reports the mapped account. It writes
+  nothing.
 
 ## Users, provisioning and offline login
 
@@ -470,6 +622,7 @@ Migrations must converge (no rewrite on second load), writes are atomic.
   "idps": {
     "okta": {
       "label": "Okta",
+      "icon": "/usr/share/icons/acme/okta.svg",
       "issuer": "https://acme.okta.com/oauth2/default",
       "client_id": "0oa…",
       "client_secret_file": null,
@@ -496,16 +649,29 @@ are allowed for providers without discovery.
 
 ## Settings: **Work or school account**
 
-- New page in `metis-settings`: add/remove IdP (Okta / Entra / generic OIDC),
-  **Test sign-in** (runs the device flow as the current user without changing
-  anything), method toggles, branding, banner, offline policy.
-- Writes go through the polkit-gated `metis-remote` helper (new actions
-  `org.metis.auth.configure`, `org.metis.auth.manage-users`) — Settings never
-  writes `/etc` directly.
+- **Landed (G4 admin slice):** Settings → System → **Sign-in & Identity**
+  shows whether the login screen follows `auth.json` (greetd hook-up, stack
+  drift, NixOS / managed read-only state with the Nix snippet), the three
+  mode cards with the IdP-only break-glass confirmation, the IdP form (Okta /
+  generic OIDC preset, issuer, client ID, domain and group chips, require MFA,
+  username pattern under Advanced) validated live with the helper's own
+  rules, **Test sign-in** (QR, code, countdown, result), linked accounts, and
+  Apply with a summary plus Undo.
+- Writes go through `pkexec metis-authctl` (see above), not the
+  `metis-remote` helper: the sign-in files need transactional backups and a
+  CLI that works over SSH, which `metis-remote`'s per-call verbs don't give.
+  Settings never writes `/etc` directly.
+- Later (G5): branding, banner, offline policy, provisioning, Entra.
 - Shows enrolled IdP users, last online sign-in, admin status; can revoke
   offline access.
-- Settings → Users: per-user **Link work or school account** (see
-  *Self-link* above).
+- Settings → Users: **Work or school account** links the signed-in user
+  (see *Self-link* above). The card shows the provider, local account,
+  identity subject, and whether the login screen can use that link;
+  **Unlink** sits on the same row. Settings runs the device flow, then
+  `pkexec metis-authctl link-self --stdin` with the ID token. The helper
+  re-verifies the token, takes the local username from `PKEXEC_UID`, and
+  writes `users.json`. PolicyKit uses `auth_self` for `link-self` /
+  `unlink-self`; `my-link` is allowed for the active session.
 - Managed deployments can ship `auth.json` via config management and set
   `"managed": true` to make the page read-only.
 
@@ -523,7 +689,8 @@ are allowed for providers without discovery.
 | `pam_u2f`, Himmelblau | `Recommends` / `Suggests` | `optdepends` | options |
 
 - Switching display managers stays an explicit admin action
-  (`systemctl enable greetd` / Settings button with polkit). Packages never
+  (`metis-authctl login-screen on` / the Settings **Metis login screen**
+  toggle with polkit, or `systemctl enable greetd` by hand). Packages never
   disable GDM/SDDM.
 - Keep `scripts/check-arch-pkgbuilds.sh` in sync for new binaries/deps.
 - Update `.cursorrules` (crate list, config inventory incl. `/etc/metis/auth.json`),
@@ -582,7 +749,9 @@ are allowed for providers without discovery.
   (`assets/greetd/config.toml.example`). It has a `--demo` mode with an
   in-process fake greetd so the UI can be iterated on without touching the
   host's display manager; real greetd testing stays in a VM
-  (`docs/ARCH.md` § Greeter (preview)).
+  (`docs/ARCH.md` § Greeter (preview)). The greeter asks for fullscreen
+  after the window is mapped: cage 0.2.1 on Ubuntu 26.04 aborts
+  (`surface->initialized`) if a client requests fullscreen before that.
 - `Depends` vs `Recommends` on greetd for the desktop package, or a separate
   `metis-greeter` package (preferred: separate package so desktop-only installs
   keep GDM/SDDM).
@@ -603,5 +772,5 @@ are allowed for providers without discovery.
 | GDM + authd | Rich IdP UI exists, but GNOME Shell weight, no Metis branding, GDM-private protocol |
 | SDDM / LightDM | Plain-text MFA prompts; QML / maintenance-mode trade-offs |
 | Package `pam_oidc_device` (C) as-is | Fast, but root C code with a small community; can't add provisioning, local JWKS, offline, JSON prompts cleanly |
-| Auth-code + PKCE captured in the web view | More greeter attack surface for no UX gain over device flow + web view |
+| Device flow as the greeter default | Okta labels it "Activate a device" on every login and cannot send `login_hint`; kept as TTY and **Use another device** |
 | ROPC / password grant | Bypasses MFA; deprecated by IdPs |

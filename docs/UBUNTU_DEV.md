@@ -30,8 +30,13 @@ sudo apt install -y \
   libpulse-dev \
   libasound2-dev \
   libgtk4-layer-shell-dev \
+  libwebkitgtk-6.0-dev \
   curl git
 ```
+
+`libwebkitgtk-6.0-dev` is for the login screen's embedded sign-in page
+(`metis-greeter`); `cargo build -p metis-greeter --no-default-features` builds
+without it.
 
 `libasound2-dev` is required to build the Viewer (`cpal` → `alsa-sys`).
 
@@ -171,7 +176,11 @@ the standard D-Bus API — not a Metis-private store. Decision:
 
 `metis-session` / `run-metis.sh` start `metis-secretsd` when the bus name is free.
 If another provider already owns the bus (KeePassXC, KWallet, pass-secret-service,
-gnome-keyring, …), Metis leaves it alone.
+gnome-keyring, …), Metis leaves it alone. When a GNOME login keyring already
+exists on disk, the login session starts `gnome-keyring-daemon` instead, so
+Chrome and other apps can still read secrets stored before Metis. The Metis
+login screen unlocks that keyring with the password entered at sign-in
+(`pam_gnome_keyring` in `/etc/pam.d/metis-greeter`).
 
 Vault files live under `~/.local/share/metis/secrets/`: `vault.bin` (encrypted
 items) plus `vault.wrap` (Argon2id-wrapped DEK). The daemon starts **locked**;
@@ -505,6 +514,9 @@ This installs:
 - `/usr/share/xdg-desktop-portal/{metis-portals.conf,portals/metis.portal}` —
   routes Settings, Screenshot, ScreenCast, Background, and PowerProfileMonitor
   to the Metis portal backend
+- `pam_metis.so` in the distro PAM module directory
+  (`/usr/lib/x86_64-linux-gnu/security/` on Ubuntu) so Settings can enable
+  organisation sign-in
 
 Log out and choose **Metis** at the login screen. The display manager hands the
 session its own VT + seat, so libseat takes DRM master cleanly and exiting drops

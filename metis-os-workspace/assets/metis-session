@@ -15,6 +15,20 @@
 
 set -uo pipefail
 
+# Login managers attach this script to the VT. Send its output to the session
+# log and paint the console black so the greeter handoff is not a flash of text.
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/metis/logs"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+SESSION_LOG="$LOG_DIR/session-$(date +%Y%m%d-%H%M%S).log"
+ln -sfn "$SESSION_LOG" "$LOG_DIR/session-latest.log" 2>/dev/null || true
+if [[ -n "${SESSION_LOG:-}" ]] && : >>"$SESSION_LOG" 2>/dev/null; then
+    exec >>"$SESSION_LOG" 2>&1 || true
+fi
+if [[ -w /dev/tty ]]; then
+    # Black background, clear, hide the text cursor. Best-effort.
+    printf '\033[40m\033[2J\033[H\033[?25l' >/dev/tty 2>/dev/null || true
+fi
+
 # --- desktop identity -------------------------------------------------------
 # Keep "Metis" first so the Metis xdg-desktop-portal backend (UseIn=Metis) and
 # its preferred-portals config still win. The trailing ":GNOME" is purely so
@@ -230,9 +244,28 @@ metis_secrets_bus_owned() {
     return 1
 }
 
+# GDM unlocks ~/.local/share/keyrings/login.keyring before the session.
+# greetd did not, and an empty metis-secretsd then hid Chrome's OSCrypt key.
+metis_existing_gnome_keyring() {
+    local dir="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
+    [[ -f "$dir/login.keyring" || -f "$dir/user.keystore" ]]
+}
+
+metis_start_gnome_keyring() {
+    command -v gnome-keyring-daemon >/dev/null 2>&1 || return 1
+    # secrets only: metis-session starts its own ssh-agent below.
+    eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)"
+    sleep 0.15
+    metis_secrets_bus_owned
+}
+
 metis_start_secret_service() {
     if metis_secrets_bus_owned; then
         ks_log "org.freedesktop.secrets already owned — leaving third-party provider"
+        return 0
+    fi
+    if metis_existing_gnome_keyring && metis_start_gnome_keyring; then
+        ks_log "started gnome-keyring-daemon for the existing login keyring"
         return 0
     fi
     if command -v metis-secretsd >/dev/null 2>&1; then
@@ -323,13 +356,8 @@ metis_remote_autostart() {
 metis_remote_autostart
 
 # --- session log -----------------------------------------------------------
-# A login-manager session has no terminal, so capture compositor + shell output
-# to a file (the shell inherits these fds). Read it after a failed run:
-#   ~/.local/state/metis/logs/session-latest.log
-LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/metis/logs"
-mkdir -p "$LOG_DIR" 2>/dev/null || true
-SESSION_LOG="$LOG_DIR/session-$(date +%Y%m%d-%H%M%S).log"
-ln -sfn "$SESSION_LOG" "$LOG_DIR/session-latest.log" 2>/dev/null || true
+# Output was redirected to ~/.local/state/metis/logs/session-latest.log at
+# startup so the VT stays clear during the handoff from the greeter.
 
 # --- locate the compositor -------------------------------------------------
 # Installed layout puts metis-compositor + metis-shell side by side; the

@@ -41,16 +41,20 @@ impl Default for MappingRules {
 pub struct Link {
     pub idp: String,
     pub sub: String,
+    /// Last known IdP email / username, used as `login_hint` at the greeter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
-/// `{ "<local user>": { "idp": "okta", "sub": "00u..." } }`.
+/// `{ "<local user>": { "idp": "okta", "sub": "00u...", "email": "…" } }`.
+/// `email` is optional and is only a `login_hint`; the bind is still `sub`.
 pub type LinkTable = BTreeMap<String, Link>;
 
 pub fn parse_links(json: &str) -> Result<LinkTable, serde_json::Error> {
     serde_json::from_str(json)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MappedVia {
     Link,
@@ -281,6 +285,7 @@ mod tests {
             Link {
                 idp: "okta".into(),
                 sub: "00u-dr".into(),
+                email: None,
             },
         );
         let id = identity("00u-dr", "dr@digitalexpl0it.com");
@@ -298,6 +303,7 @@ mod tests {
             Link {
                 idp: "okta".into(),
                 sub: "00u-derrickrose".into(),
+                email: None,
             },
         );
         let id = identity("00u-dr", "dr@digitalexpl0it.com");
@@ -333,6 +339,7 @@ mod tests {
             Link {
                 idp: "okta".into(),
                 sub: "00u1".into(),
+                email: None,
             },
         );
         assert!(matches!(
@@ -349,6 +356,7 @@ mod tests {
             Link {
                 idp: "entra".into(),
                 sub: "00u-dr".into(),
+                email: None,
             },
         );
         let id = identity("00u-dr", "dr@acme.com");

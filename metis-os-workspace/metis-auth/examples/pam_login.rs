@@ -13,7 +13,10 @@
 //! ```
 //!
 //! `ui=metis` shows the rich `METIS-AUTH/1` prompts decoded; drop it to see
-//! the plain-text messages SSH and TTY logins get. Secret prompts are read
+//! the plain-text messages SSH and TTY logins get. With `"methods": ["local",
+//! "okta"]` in `auth.json` the module first asks for a method; put
+//! `pam_matrix.so` after it (the jump rule from `metis-authctl render-stack
+//! local-idp`) to try the local branch. Secret prompts are read
 //! from stdin with echo, so this is a test tool, not a login program.
 
 use std::io::{BufRead, Write};
@@ -43,6 +46,16 @@ impl AuthUi for TerminalUi {
     fn on_prompt(&mut self, prompt: Prompt) -> Result<Zeroizing<String>, Cancelled> {
         match prompt {
             Prompt::Secret { label } | Prompt::Visible { label } => read_line(&label),
+            Prompt::Metis(AuthPrompt::BrowserSignIn {
+                url, login_hint, ..
+            }) => {
+                eprintln!("\n[browser_sign_in] {url}");
+                if let Some(hint) = login_hint {
+                    eprintln!("  login_hint {hint}");
+                }
+                eprintln!("  this terminal cannot capture the redirect; using the device flow");
+                Ok(Zeroizing::new(AuthAnswer::UseDevice.encode()))
+            }
             Prompt::Metis(AuthPrompt::DeviceFlow {
                 url,
                 url_complete,
@@ -59,6 +72,19 @@ impl AuthUi for TerminalUi {
                 Ok(Zeroizing::new(
                     AuthAnswer::Action(DeviceAction::Continue).encode(),
                 ))
+            }
+            Prompt::Metis(AuthPrompt::SelectMethod { methods, default }) => {
+                let label = format!(
+                    "[method] {} (default {}):",
+                    methods.join(" / "),
+                    default.as_deref().unwrap_or("none")
+                );
+                let line = read_line(&label)?;
+                let method = match (line.trim(), default) {
+                    ("", Some(default)) => default,
+                    (picked, _) => picked.to_string(),
+                };
+                Ok(Zeroizing::new(AuthAnswer::Method(method).encode()))
             }
             Prompt::Metis(AuthPrompt::Username { .. }) => read_line("[username]")
                 .map(|name| Zeroizing::new(AuthAnswer::Username(name.to_string()).encode())),

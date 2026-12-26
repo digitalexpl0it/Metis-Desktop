@@ -1,12 +1,13 @@
 //! The `idps.<name>` part of `/etc/metis/auth.json`.
 //!
 //! Only the fields this crate needs; the rest of the ADR schema (methods,
-//! branding, provisioning, ...) is ignored here so the full file parses.
-//! Moves to `metis-config::auth` once the greeter and Settings read it too.
+//! branding, provisioning, ...) is ignored here so the full file parses. The
+//! whole file is `metis_config::auth::AuthFile`; `metis-authctl` merges a
+//! serialised [`IdpConfig`] into its raw `idps.<name>` map ([`IdpConfig::FIELDS`]).
 
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::OidcError;
@@ -18,15 +19,21 @@ use crate::mapping::MappingRules;
 pub const DEFAULT_AUTH_CONFIG: &str = "/etc/metis/auth.json";
 pub const DEFAULT_MAX_POLL_SECS: u64 = 300;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdpConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Login-screen icon: a Freedesktop icon name or an absolute `.svg`/`.png`
+    /// path (see `metis_config::auth::valid_icon`). Display only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub issuer: String,
     pub client_id: String,
     pub scopes: Vec<String>,
     pub use_pkce: PkceMode,
     pub claim_field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub claim_regex: Option<String>,
     pub allowed_domains: Vec<String>,
     pub require_mfa: bool,
@@ -45,6 +52,7 @@ impl Default for IdpConfig {
     fn default() -> Self {
         Self {
             label: None,
+            icon: None,
             issuer: String::new(),
             client_id: String::new(),
             scopes: ["openid", "profile", "email"].map(String::from).to_vec(),
@@ -63,6 +71,26 @@ impl Default for IdpConfig {
 }
 
 impl IdpConfig {
+    /// Every key this struct owns in `idps.<name>` (other keys belong to later
+    /// features and are preserved by writers).
+    pub const FIELDS: &[&str] = &[
+        "label",
+        "icon",
+        "issuer",
+        "client_id",
+        "scopes",
+        "use_pkce",
+        "claim_field",
+        "claim_regex",
+        "allowed_domains",
+        "require_mfa",
+        "require_fresh_auth",
+        "max_poll_seconds",
+        "allowed_groups",
+        "groups_claim",
+        "extra_endpoint_hosts",
+    ];
+
     pub fn validate(&self) -> Result<(), OidcError> {
         if self.issuer.trim().is_empty() || self.client_id.trim().is_empty() {
             return Err(OidcError::Config(
@@ -216,6 +244,33 @@ mod tests {
         }
         idp.groups_claim.clear();
         assert!(idp.validate().is_err());
+    }
+
+    #[test]
+    fn serialises_every_field_it_owns() {
+        let mut idp = parse_idp(ADR_EXAMPLE, "okta").unwrap();
+        idp.icon = Some("security-high-symbolic".into());
+        let value = serde_json::to_value(&idp).unwrap();
+        let keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for key in &keys {
+            assert!(IdpConfig::FIELDS.contains(key), "{key} missing from FIELDS");
+        }
+        assert_eq!(keys.len(), IdpConfig::FIELDS.len());
+        let back: IdpConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(back, idp);
+        idp.label = None;
+        idp.icon = None;
+        idp.claim_regex = None;
+        let value = serde_json::to_value(&idp).unwrap();
+        assert_eq!(
+            value.as_object().unwrap().len(),
+            IdpConfig::FIELDS.len() - 3
+        );
     }
 
     #[test]

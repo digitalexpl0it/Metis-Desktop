@@ -87,7 +87,7 @@ makedepends=(
 )
 provides=('metis-desktop')
 conflicts=('metis-desktop')
-backup=('etc/pam.d/metis')
+backup=('etc/pam.d/metis' 'etc/pam.d/metis-greeter')
 options=('!lto')
 if [[ -n "${METIS_LOCAL_SRC:-}" ]]; then
   source=()
@@ -100,7 +100,7 @@ fi
 _metis_bins=(
   metis-compositor metis-shell metis-settings metis-portal metis-remote
   metis-rdp-host metis-polkit-agent metis-viewer metis-screenshot metis-gaming
-  metis-encode metis-rudp-host metis-secretsd metis-indexd pam-metis
+  metis-encode metis-rudp-host metis-secretsd metis-indexd pam-metis metis-authctl
 )
 
 prepare() {

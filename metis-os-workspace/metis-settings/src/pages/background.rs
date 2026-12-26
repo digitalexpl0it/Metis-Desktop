@@ -20,7 +20,9 @@ use crate::pages::appearance_common::{
     WallpaperSection, color_dialog_button, current_wallpaper, hex_to_rgba, list_wallpaper_sections,
     rgba_to_hex,
 };
-use crate::{runtime, ui};
+use crate::{bg, runtime, ui};
+use metis_authctl::client::{self, ErrorBody};
+use metis_authctl::greeter_background::GreeterBackgroundChange;
 use metis_i18n::tr;
 
 /// Thumbs per page — keeps Settings responsive when dozens of system
@@ -221,6 +223,9 @@ pub fn build() -> gtk::Widget {
         });
     }
 
+    // ---- Login screen -----------------------------------------------------
+    content.append(&build_login_card());
+
     // ---- Lock screen ------------------------------------------------------
     content.append(&build_lock_card());
 
@@ -322,6 +327,392 @@ fn build_per_display_card(
         pd_body.append(&row);
     }
     pd_card.upcast()
+}
+
+// ---- Login screen card -----------------------------------------------------
+
+#[derive(Clone)]
+struct LoginBgDraft {
+    source: metis_config::GreeterBackgroundSource,
+    picture: Option<PathBuf>,
+    color: String,
+    gradient_start: String,
+    gradient_end: String,
+    gradient_direction: metis_config::GradientDirection,
+}
+
+impl LoginBgDraft {
+    fn from_file(file: &metis_config::GreeterFile) -> Self {
+        let picture = file
+            .wallpaper_source
+            .as_deref()
+            .filter(|source| *source != "desktop")
+            .map(PathBuf::from)
+            .or_else(|| file.wallpaper.clone());
+        Self {
+            source: file.background_source(),
+            picture,
+            color: file.solid_color().to_string(),
+            gradient_start: file.gradient_start_color().to_string(),
+            gradient_end: file.gradient_end_color().to_string(),
+            gradient_direction: file.gradient_direction(),
+        }
+    }
+}
+
+/// Build the "Login screen" card: the greetd greeter background. Unlike the
+/// desktop and lock screen, applying this asks for an administrator password
+/// because the greeter cannot read the user's home directory.
+fn build_login_card() -> gtk::Widget {
+    use metis_config::GreeterBackgroundSource as Src;
+
+    let file = metis_config::load_system_greeter_file();
+    let draft = Rc::new(RefCell::new(LoginBgDraft::from_file(&file)));
+    let nixos = Path::new("/etc/NIXOS").exists();
+    let locked = file.managed || nixos;
+
+    let (card, body) = ui::section_with_icon(&tr("Login screen"), "system-users-symbolic");
+    let hint = gtk::Label::new(Some(&tr(
+        "The login screen cannot open files in your home folder, so a picture is \
+         copied when you apply. Use desktop wallpaper snapshots the desktop \
+         background as it is now; apply again after you change the desktop. \
+         Preview the login screen from Sign-in & Identity.",
+    )));
+    hint.set_wrap(true);
+    hint.set_xalign(0.0);
+    hint.add_css_class("metis-settings-hint");
+    body.append(&hint);
+
+    if locked {
+        let locked_hint = gtk::Label::new(Some(&if nixos {
+            tr("The login screen background is managed by NixOS.")
+        } else {
+            tr("The login screen is managed by your organisation.")
+        }));
+        locked_hint.set_wrap(true);
+        locked_hint.set_xalign(0.0);
+        locked_hint.add_css_class("metis-settings-hint");
+        body.append(&locked_hint);
+    }
+
+    let src_dd = {
+        let __dd_labels = [
+            tr("Metis default"),
+            tr("Use desktop wallpaper"),
+            tr("Picture"),
+            tr("Solid color"),
+            tr("Gradient"),
+        ];
+        let __dd_refs: Vec<&str> = __dd_labels.iter().map(|s| s.as_str()).collect();
+        gtk::DropDown::from_strings(&__dd_refs)
+    };
+    src_dd.set_selected(login_source_index(draft.borrow().source));
+    src_dd.set_sensitive(!locked);
+    body.append(&ui::row_with_icon(
+        "view-paged-symbolic",
+        &tr("Background"),
+        &src_dd,
+    ));
+
+    let picture_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let pic_status = gtk::Label::new(None);
+    pic_status.add_css_class("dim-label");
+    pic_status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    pic_status.set_max_width_chars(22);
+    let update_pic_status = {
+        let pic_status = pic_status.clone();
+        let draft = draft.clone();
+        Rc::new(move || {
+            let text = draft
+                .borrow()
+                .picture
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| tr("None selected"));
+            pic_status.set_text(&text);
+        })
+    };
+    update_pic_status();
+    let pic_btn = gtk::Button::with_label(&tr("Choose…"));
+    pic_btn.add_css_class("flat");
+    pic_btn.set_sensitive(!locked);
+    let pic_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    pic_row.add_css_class("metis-settings-row");
+    let pic_img = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    pic_img.set_pixel_size(16);
+    let pic_label = gtk::Label::new(Some(&tr("Picture")));
+    pic_label.set_xalign(0.0);
+    pic_label.set_hexpand(true);
+    pic_row.append(&pic_img);
+    pic_row.append(&pic_label);
+    pic_row.append(&pic_status);
+    pic_row.append(&pic_btn);
+    picture_box.append(&pic_row);
+    body.append(&picture_box);
+
+    let solid_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let solid_btn = color_dialog_button();
+    solid_btn.set_rgba(&hex_to_rgba(&draft.borrow().color));
+    solid_btn.set_sensitive(!locked);
+    solid_box.append(&ui::row_with_icon(
+        "applications-graphics-symbolic",
+        &tr("Color"),
+        &solid_btn,
+    ));
+    body.append(&solid_box);
+
+    let gradient_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let grad_start = color_dialog_button();
+    grad_start.set_rgba(&hex_to_rgba(&draft.borrow().gradient_start));
+    let grad_end = color_dialog_button();
+    grad_end.set_rgba(&hex_to_rgba(&draft.borrow().gradient_end));
+    let dir_dd = {
+        let __dd_labels = [
+            tr("Top → Bottom"),
+            tr("Bottom → Top"),
+            tr("Left → Right"),
+            tr("Right → Left"),
+            tr("Diagonal ↘"),
+            tr("Diagonal ↗"),
+        ];
+        let __dd_refs: Vec<&str> = __dd_labels.iter().map(|s| s.as_str()).collect();
+        gtk::DropDown::from_strings(&__dd_refs)
+    };
+    dir_dd.set_selected(direction_to_index(draft.borrow().gradient_direction));
+    grad_start.set_sensitive(!locked);
+    grad_end.set_sensitive(!locked);
+    dir_dd.set_sensitive(!locked);
+    gradient_box.append(&ui::row_with_icon(
+        "starred-symbolic",
+        &tr("Start color"),
+        &grad_start,
+    ));
+    gradient_box.append(&ui::row_with_icon(
+        "starred-symbolic",
+        &tr("End color"),
+        &grad_end,
+    ));
+    gradient_box.append(&ui::row_with_icon(
+        "object-rotate-right-symbolic",
+        &tr("Direction"),
+        &dir_dd,
+    ));
+    body.append(&gradient_box);
+
+    let status = gtk::Label::new(None);
+    status.set_wrap(true);
+    status.set_xalign(0.0);
+    status.add_css_class("metis-settings-hint");
+    status.set_text(&login_applied_text(&file));
+    body.append(&status);
+
+    let apply_btn = gtk::Button::with_label(&tr("Apply…"));
+    apply_btn.add_css_class("suggested-action");
+    apply_btn.set_halign(gtk::Align::End);
+    apply_btn.set_sensitive(!locked);
+    body.append(&apply_btn);
+
+    let update_visibility = {
+        let picture_box = picture_box.clone();
+        let solid_box = solid_box.clone();
+        let gradient_box = gradient_box.clone();
+        Rc::new(move |src: Src| {
+            picture_box.set_visible(src == Src::Picture);
+            solid_box.set_visible(src == Src::Solid);
+            gradient_box.set_visible(src == Src::Gradient);
+        })
+    };
+    update_visibility(draft.borrow().source);
+
+    {
+        let draft = draft.clone();
+        let update_visibility = update_visibility.clone();
+        src_dd.connect_selected_notify(move |dd| {
+            let src = login_source_from_index(dd.selected());
+            draft.borrow_mut().source = src;
+            update_visibility(src);
+        });
+    }
+    {
+        let draft = draft.clone();
+        let update_pic_status = update_pic_status.clone();
+        pic_btn.connect_clicked(move |btn| {
+            let draft = draft.clone();
+            let update_pic_status = update_pic_status.clone();
+            let root = btn.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            pick_picture(root.as_ref(), move |path| {
+                draft.borrow_mut().picture = Some(path);
+                update_pic_status();
+            });
+        });
+    }
+    {
+        let draft = draft.clone();
+        solid_btn.connect_rgba_notify(move |b| {
+            draft.borrow_mut().color = rgba_to_hex(&b.rgba());
+        });
+    }
+    {
+        let draft = draft.clone();
+        grad_start.connect_rgba_notify(move |b| {
+            draft.borrow_mut().gradient_start = rgba_to_hex(&b.rgba());
+        });
+    }
+    {
+        let draft = draft.clone();
+        grad_end.connect_rgba_notify(move |b| {
+            draft.borrow_mut().gradient_end = rgba_to_hex(&b.rgba());
+        });
+    }
+    {
+        let draft = draft.clone();
+        dir_dd.connect_selected_notify(move |dd| {
+            draft.borrow_mut().gradient_direction = index_to_direction(dd.selected());
+        });
+    }
+    {
+        let draft = draft.clone();
+        let status = status.clone();
+        let apply_btn_for_click = apply_btn.clone();
+        apply_btn.connect_clicked(move |_| {
+            let change = match login_change(&draft.borrow()) {
+                Ok(change) => change,
+                Err(message) => {
+                    status.set_text(&message);
+                    return;
+                }
+            };
+            apply_btn_for_click.set_sensitive(false);
+            status.set_text(&tr("Waiting for administrator approval…"));
+            let status = status.clone();
+            let apply_btn = apply_btn_for_click.clone();
+            bg::run_bg(
+                move || {
+                    metis_remote::ensure_polkit_agent();
+                    client::greeter_background(&change)
+                },
+                move |result| {
+                    apply_btn.set_sensitive(true);
+                    match result {
+                        Ok(_) => {
+                            let file = metis_config::load_system_greeter_file();
+                            status.set_text(&format!(
+                                "{} {}",
+                                login_applied_text(&file),
+                                tr("Preview the login screen from Sign-in & Identity, or sign out to see it.")
+                            ));
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                code = %err.code,
+                                %err.message,
+                                "login screen background apply failed"
+                            );
+                            status.set_text(&login_error_text(&err));
+                        }
+                    }
+                },
+            );
+        });
+    }
+
+    card.upcast()
+}
+
+fn login_source_index(source: metis_config::GreeterBackgroundSource) -> u32 {
+    use metis_config::GreeterBackgroundSource as Src;
+    match source {
+        Src::Default => 0,
+        Src::Wallpaper => 1,
+        Src::Picture => 2,
+        Src::Solid => 3,
+        Src::Gradient => 4,
+    }
+}
+
+fn login_source_from_index(idx: u32) -> metis_config::GreeterBackgroundSource {
+    use metis_config::GreeterBackgroundSource as Src;
+    match idx {
+        1 => Src::Wallpaper,
+        2 => Src::Picture,
+        3 => Src::Solid,
+        4 => Src::Gradient,
+        _ => Src::Default,
+    }
+}
+
+fn login_applied_text(file: &metis_config::GreeterFile) -> String {
+    use metis_config::GreeterBackgroundSource as Src;
+    let detail = match file.background_source() {
+        Src::Default => tr("Metis default"),
+        Src::Wallpaper => tr("Use desktop wallpaper"),
+        Src::Picture => file
+            .wallpaper_source
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tr("Picture")),
+        Src::Solid => tr("Solid color"),
+        Src::Gradient => tr("Gradient"),
+    };
+    tr("Applied: %1").replace("%1", &detail)
+}
+
+fn login_change(draft: &LoginBgDraft) -> Result<GreeterBackgroundChange, String> {
+    use metis_config::BackgroundKind;
+    use metis_config::GreeterBackgroundSource as Src;
+
+    let mut change = GreeterBackgroundChange {
+        background: draft.source,
+        picture_path: None,
+        snapshot: None,
+        color: draft.color.clone(),
+        gradient_start: draft.gradient_start.clone(),
+        gradient_end: draft.gradient_end.clone(),
+        gradient_direction: draft.gradient_direction,
+    };
+    match draft.source {
+        Src::Picture => {
+            let path = draft
+                .picture
+                .clone()
+                .filter(|path| path.is_file())
+                .ok_or_else(|| tr("Choose a picture first."))?;
+            change.picture_path = Some(path);
+        }
+        Src::Wallpaper => {
+            let desktop = metis_config::load_wallpaper_config();
+            change.snapshot = Some(desktop.kind);
+            change.color = desktop.color;
+            change.gradient_start = desktop.gradient_start;
+            change.gradient_end = desktop.gradient_end;
+            change.gradient_direction = desktop.gradient_direction;
+            if desktop.kind == BackgroundKind::Image {
+                let path = current_wallpaper().ok_or_else(|| {
+                    tr("The desktop picture could not be found to copy to the login screen.")
+                })?;
+                change.picture_path = Some(path);
+            }
+        }
+        Src::Default | Src::Solid | Src::Gradient => {}
+    }
+    Ok(change)
+}
+
+fn login_error_text(err: &ErrorBody) -> String {
+    if err.is_cancelled() {
+        return tr("The login screen background was not changed.");
+    }
+    match err.code.as_str() {
+        "managed" => tr("The login screen is managed by your organisation."),
+        "nix_managed" => tr("The login screen background is managed by NixOS."),
+        client::HELPER_MISSING => tr(
+            "The sign-in helper (metis-authctl) is not installed. Install the Metis package, \
+             or reinstall the development session with run-metis.sh --install-session.",
+        ),
+        _ => tr("Could not change the login screen background: %1").replace("%1", &err.message),
+    }
 }
 
 // ---- Lock screen card ------------------------------------------------------

@@ -99,7 +99,8 @@ build_binaries() {
       -p metis-rudp-host \
       -p metis-secretsd \
       -p metis-indexd \
-      -p pam-metis
+      -p pam-metis \
+      -p metis-authctl
   )
 }
 
@@ -180,6 +181,14 @@ EOF
   chmod 0755 "$STAGE/DEBIAN/postinst"
 }
 
+# Every file under /etc is a conffile: dpkg keeps local changes on upgrade
+# (metis-authctl rewrites /etc/pam.d/metis-greeter when sign-in changes).
+write_conffiles() {
+  if [[ -d "$STAGE/etc" ]]; then
+    (cd "$STAGE" && find etc -type f | LC_ALL=C sort | sed 's|^|/|') >"$STAGE/DEBIAN/conffiles"
+  fi
+}
+
 build_deb() {
   log "Building $DEB_OUT…"
   mkdir -p "$DIST_ROOT"
@@ -201,4 +210,5 @@ export STAGE WORKSPACE CARGO_TARGET_DIR ASSETS_DIR BUNDLE_GTK4_LAYER_SHELL
 "$SCRIPT_DIR/stage-fhs.sh"
 write_control
 write_postinst
+write_conffiles
 build_deb

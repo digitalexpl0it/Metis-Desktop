@@ -1061,6 +1061,15 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   `/usr/share/backgrounds`). Large libraries are paginated (9 thumbs per page)
   with All / Metis / System filters; thumbnails load asynchronously and warm a
   decode cache (`~/.cache/metis/wallpaper-rgba/`) so clicks apply quickly.
+  The same page has a **Login screen** card: Metis default, a snapshot of the
+  current desktop background, a picture, a solid colour, or a gradient.
+  **Apply…** asks for an administrator password, copies any picture to
+  `/var/lib/metis/greeter` (the greeter cannot read your home folder) and
+  writes `/etc/metis/greeter.json`. `/var/lib/metis` is traversable so the
+  greeter user can open that copy; account links stay in
+  `/var/lib/metis/auth`. Preview the result from **Sign-in & Identity**, or
+  sign out. The **Lock screen** card below it still uses `lock.json` and does
+  not change the login screen.
 - **Edge bar** — position (top/bottom/left/right),
   distance from the edge, **bar length** (40–100%, centered), **bar background**
   (theme / solid / gradient + direction; custom gradient respects **Opacity** on
@@ -1145,6 +1154,75 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   calls AccountsService `SetIconFile` (privileged copy fallback). Privileged
   actions show Metis’s PolicyKit password dialog (`metis-polkit-agent` +
   `metis-remote`) — a top-center layer-shell overlay above other apps.
+  **Work or school account** shows the linked identity provider, local
+  account, provider identity, and whether the login screen can use it.
+  You can link your own login to Okta (or another identity provider) after
+  you sign in with that provider. Linking asks for your password, not an
+  administrator password, and binds only the account you are signed in as.
+  **Unlink** sits on that account row.
+- **Sign-in & Identity** (preview) — how people sign in on the Metis login
+  screen (greetd + `metis-greeter`): **Local passwords**, **Local password or
+  organisation account** (the login card shows icon buttons for Password and
+  Okta; choosing Okta opens Okta's own sign-in page in a panel beside the
+  card, already filled with the linked account. If Okta shows the username
+  field, the login screen fills it from the linked account and continues
+  when that field already holds the same email, so Okta can ask for MFA.
+  Okta then asks for whatever its policy requires (a password and Okta
+  Verify, or Okta Verify only).
+  The login-card password field is only for local sign-in. After the first
+  successful Okta login, Metis remembers the linked email and sends it on
+  the next sign-in so Okta can skip asking you to type it. **Use another
+  device** shows a QR code instead), or
+  **Organisation account only** (asks you to confirm a break-glass path such as
+  a local administrator over SSH). Fill in the identity provider (Okta or
+  another OpenID Connect provider: issuer URL, client ID, allowed email domains
+  and groups as removable chips, require MFA, and a username pattern under
+  **Advanced**, plus an **Icon** for the login button); mistakes are flagged as you type. **Test sign-in…** runs the
+  real sign-in (QR code, code, countdown, **Open in browser**) as you and shows
+  who signed in and which local account they would get, without saving
+  anything. If that person is not mapped yet, **Link to a local account…**
+  opens the link sheet with the subject filled in. **Linked accounts** ties
+  one person at the provider to one local account. Viewing or changing
+  someone else's link asks for an administrator password. A person can link
+  their own account from **Users → Work or school account** without
+  administrator rights. After a successful admin link, Settings shows the
+  new row without asking again. A later **Test sign-in…** uses the linked
+  accounts already shown on the page. Enabling **Local password or
+  organisation account** needs `pam_metis.so` in the system PAM directory;
+  `run-metis.sh --install-session` installs it.
+  Changes are not saved as you type: a bar at the bottom of the page shows
+  **Unsaved changes** with what the login screen will do, **Discard** and
+  **Apply…**, which summarises the change, asks for an administrator password
+  and keeps a backup; **Undo** in the same bar restores it. At the top, the
+  **Metis login screen** card switches this computer to the Metis login screen
+  (greetd + `cage` + `metis-greeter`): it checks what is installed, offers
+  **Install greetd and cage…** (apt / pacman, administrator password) and
+  **Set up…** (writes `/etc/greetd/config.toml` with a backup and points greetd
+  at the Metis sign-in settings), and **Preview** opens the login screen in
+  demo mode. After a Metis update, **Set up…** appears again if greetd is still
+  using an older login command. The switch turns it on (the current login screen, e.g. GDM or
+  SDDM, is remembered and disabled for the next boot) and off (that login
+  screen comes back). Nothing changes until you restart; **Restart now**
+  appears when a switch is pending. After updating Metis, reinstall the
+  session (`run-metis.sh --install-session`) so `/usr/local/bin/metis-greeter`
+  is the new binary before you turn the login screen on. If the new login
+  screen does not come up, press Ctrl+Alt+F3, sign in on the text console and
+  run `sudo metis-authctl login-screen off`, then reboot. Once the Metis login
+  screen is set up, a banner says whether it follows these settings. The
+  selected method and **Sign in** use dark text on the cyan fill. The user
+  list and password box use the Metis theme colours. The login card shows
+  the selected user’s picture as a small circle above the computer name
+  (`~/.face`, `~/.face.icon`, or the AccountsService icon). The login
+  pointer is the normal 24 px Adwaita
+  cursor, including while the user list is open and over the Okta page.
+  The page's own cursor is hidden so only that pointer is shown.
+  After a successful sign-in
+  the login screen fades to black and the desktop starts. On
+  NixOS the mode
+  comes from `configuration.nix` (the page shows the snippet); files marked
+  `"managed": true` are read only. The same actions are available as
+  `metis-authctl` for terminals and SSH. Setup walkthrough:
+  [`OKTA_SETUP.md`](OKTA_SETUP.md).
 - **Date & Time** — automatic date/time (NTP), automatic timezone, manual
   clock/timezone when auto is off, 12/24-hour bar format, and calendar first day
   of the week (`datetime.json`).
@@ -1166,7 +1244,9 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   `metis-secrets` / oo7 (Metis’s `metis-secretsd` provider by default), not in
   the JSON file. Removing an account also deletes its keyring entries. After
   login, unlock the Metis vault with your account password when prompted (PAM);
-  secrets stay unavailable until unlock. Stock libsecret/`oo7` Unlock uses a
+  secrets stay unavailable until unlock. Chrome saved passwords and encrypted
+  bookmarks stay in the GNOME login keyring if that is where they were stored
+  before Metis; the Metis login screen unlocks that keyring when you sign in. Stock libsecret/`oo7` Unlock uses a
   Secret Service **Prompt** (shell shows the same dialog). Changing your login
   password in **Users** re-wraps the vault (enter the previous password so
   CalDAV/Viewer secrets keep working). **SSH keys:** Settings → Users → **SSH

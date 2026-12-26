@@ -24,6 +24,7 @@ members = [
     "metis-greeter",
     "metis-oidc",
     "pam-metis",
+    "metis-authctl",
     "metis-viewer",
     "metis-gaming",
     "metis-capture",

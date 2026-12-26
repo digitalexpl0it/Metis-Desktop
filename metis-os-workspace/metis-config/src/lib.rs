@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod accessibility;
+pub mod auth;
 pub mod bar;
 pub mod calendars;
 pub mod clocks;
@@ -19,6 +20,7 @@ pub mod gaming;
 pub mod gaming_paths;
 pub mod gpu_offload;
 pub mod graphics;
+pub mod greeter;
 pub mod icons;
 pub mod input;
 pub mod keybinds;
@@ -555,6 +557,10 @@ pub use gpu_offload::{
 pub use graphics::{
     GraphicsProfile, effective_graphics_compatibility, effective_graphics_profile_label,
     is_virtual_machine, session_graphics_compatibility,
+};
+pub use greeter::{
+    GREETER_CONFIG_PATH, GREETER_WALLPAPER_DIR, GreeterBackgroundSource, GreeterFile, GreeterPaint,
+    load_greeter_file, load_system_greeter_file,
 };
 pub use input::{
     AccelProfile, CapsLockBehavior, ComposeKey, InputConfig, KeyboardConfig, MouseConfig,

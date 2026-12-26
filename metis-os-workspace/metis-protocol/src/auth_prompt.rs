@@ -20,16 +20,21 @@ pub const MAX_FIELD_CHARS: usize = 1024;
 /// Most entries kept in a list field (`methods`, `allowed_domains`).
 pub const MAX_LIST: usize = 16;
 
-const KNOWN_TYPES: [&str; 8] = [
+const KNOWN_TYPES: [&str; 9] = [
     "select_method",
     "username",
     "device_flow",
+    "browser_sign_in",
     "waiting",
     "touch_key",
     "secret",
     "banner",
     "error",
 ];
+
+/// Redirect the greeter intercepts after Okta finishes. Register this exact
+/// URI on the Okta app. Kept here so the greeter does not need `metis-oidc`.
+pub const GREETER_REDIRECT_URI: &str = "com.metis.greeter:/callback";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PromptError {
@@ -69,6 +74,16 @@ pub enum AuthPrompt {
         hint: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_domains: Vec<String>,
+    },
+    /// Open the IdP authorize page in the greeter and wait for the redirect.
+    BrowserSignIn {
+        url: String,
+        redirect_uri: String,
+        expires_in: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idp_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_hint: Option<String>,
     },
     /// Show the device-flow page (web view / QR) and wait for the user.
     DeviceFlow {
@@ -113,6 +128,7 @@ impl AuthPrompt {
             Self::SelectMethod { .. }
             | Self::Username { .. }
             | Self::DeviceFlow { .. }
+            | Self::BrowserSignIn { .. }
             | Self::Banner { .. } => PamStyle::VisiblePrompt,
             Self::Secret { .. } => PamStyle::SecretPrompt,
             Self::Waiting { .. } | Self::TouchKey { .. } => PamStyle::Info,
@@ -136,6 +152,19 @@ impl AuthPrompt {
             } => Self::Username {
                 hint: o(hint),
                 allowed_domains: list(allowed_domains),
+            },
+            Self::BrowserSignIn {
+                url,
+                redirect_uri,
+                expires_in,
+                idp_label,
+                login_hint,
+            } => Self::BrowserSignIn {
+                url: s(url),
+                redirect_uri: s(redirect_uri),
+                expires_in,
+                idp_label: o(idp_label),
+                login_hint: o(login_hint),
             },
             Self::DeviceFlow {
                 url,
@@ -176,14 +205,21 @@ impl AuthPrompt {
     }
 
     fn check_urls(&self) -> Result<(), PromptError> {
-        if let Self::DeviceFlow {
-            url, url_complete, ..
-        } = self
-        {
-            let https = |u: &str| u.starts_with("https://") && u.len() > "https://".len();
-            if !https(url) || url_complete.as_deref().is_some_and(|u| !https(u)) {
+        let https = |u: &str| u.starts_with("https://") && u.len() > "https://".len();
+        match self {
+            Self::DeviceFlow {
+                url, url_complete, ..
+            } => {
+                if !https(url) || url_complete.as_deref().is_some_and(|u| !https(u)) {
+                    return Err(PromptError::InsecureUrl);
+                }
+            }
+            Self::BrowserSignIn {
+                url, redirect_uri, ..
+            } if !https(url) || redirect_uri != GREETER_REDIRECT_URI => {
                 return Err(PromptError::InsecureUrl);
             }
+            _ => {}
         }
         Ok(())
     }
@@ -244,6 +280,13 @@ pub enum AuthAnswer {
     Method(String),
     Username(String),
     Action(DeviceAction),
+    /// Greeter finished the authorize redirect.
+    Authorization {
+        code: String,
+        state: String,
+    },
+    /// Greeter asked to fall back to the device-code / QR page.
+    UseDevice,
     /// Banner acknowledged (`true`) or declined (`false`).
     Ack(bool),
 }
@@ -257,6 +300,8 @@ impl AuthAnswer {
             Self::Username(username) => json!({ "username": username }),
             Self::Action(DeviceAction::Continue) => json!({ "action": "continue" }),
             Self::Action(DeviceAction::Cancel) => json!({ "action": "cancel" }),
+            Self::Authorization { code, state } => json!({ "code": code, "state": state }),
+            Self::UseDevice => json!({ "action": "device_flow" }),
             Self::Ack(ack) => json!({ "ack": ack }),
         }
         .to_string()
@@ -275,21 +320,28 @@ impl AuthAnswer {
     }
 
     fn from_map(map: &Map<String, Value>) -> Option<Self> {
+        let text = |value: &Value| {
+            value
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 2048 && !v.chars().any(char::is_control))
+                .map(str::to_string)
+        };
+        if map.len() == 2 && map.contains_key("code") && map.contains_key("state") {
+            return Some(Self::Authorization {
+                code: text(map.get("code")?)?,
+                state: text(map.get("state")?)?,
+            });
+        }
         if map.len() != 1 {
             return None;
         }
         let (key, value) = map.iter().next()?;
-        let text = || {
-            value
-                .as_str()
-                .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
-                .map(str::to_string)
-        };
         Some(match key.as_str() {
-            "method" => Self::Method(text()?),
-            "username" => Self::Username(text()?),
+            "method" => Self::Method(text(value)?),
+            "username" => Self::Username(text(value)?),
             "action" => match value.as_str()? {
                 "continue" => Self::Action(DeviceAction::Continue),
+                "device_flow" => Self::UseDevice,
                 "cancel" => Self::CANCEL,
                 _ => return None,
             },
@@ -370,6 +422,13 @@ mod tests {
             AuthPrompt::Username {
                 hint: Some("you@example.com".into()),
                 allowed_domains: vec!["example.com".into()],
+            },
+            AuthPrompt::BrowserSignIn {
+                url: "https://example.okta.com/oauth2/default/v1/authorize?client_id=x".into(),
+                redirect_uri: GREETER_REDIRECT_URI.into(),
+                expires_in: 300,
+                idp_label: Some("Okta".into()),
+                login_hint: Some("jane@example.com".into()),
             },
             AuthPrompt::DeviceFlow {
                 url: "https://example.okta.com/activate".into(),
@@ -466,6 +525,44 @@ mod tests {
             }
         );
         assert_eq!(prompt.style(), None);
+    }
+
+    #[test]
+    fn browser_sign_in_requires_https_and_greeter_redirect() {
+        let line = format!(
+            r#"{PREFIX}{{"type":"browser_sign_in","url":"http://evil.example/","redirect_uri":"{GREETER_REDIRECT_URI}","expires_in":1}}"#
+        );
+        assert_eq!(decode(&line).unwrap(), Err(PromptError::InsecureUrl));
+        let line = format!(
+            r#"{PREFIX}{{"type":"browser_sign_in","url":"https://ok.example/authorize","redirect_uri":"https://evil.example/cb","expires_in":1}}"#
+        );
+        assert_eq!(decode(&line).unwrap(), Err(PromptError::InsecureUrl));
+        let prompt = AuthPrompt::BrowserSignIn {
+            url: "https://ok.example/authorize".into(),
+            redirect_uri: GREETER_REDIRECT_URI.into(),
+            expires_in: 300,
+            idp_label: Some("Okta".into()),
+            login_hint: Some("jane@example.com".into()),
+        };
+        let encoded = encode(&prompt).unwrap();
+        assert_eq!(decode(&encoded).unwrap().unwrap(), prompt);
+        assert_eq!(
+            AuthAnswer::parse(
+                &AuthAnswer::Authorization {
+                    code: "abc".into(),
+                    state: "xyz".into(),
+                }
+                .encode()
+            ),
+            AuthAnswer::Authorization {
+                code: "abc".into(),
+                state: "xyz".into(),
+            }
+        );
+        assert_eq!(
+            AuthAnswer::parse(&AuthAnswer::UseDevice.encode()),
+            AuthAnswer::UseDevice
+        );
     }
 
     #[test]

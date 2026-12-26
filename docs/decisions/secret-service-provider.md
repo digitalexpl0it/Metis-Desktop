@@ -21,9 +21,16 @@ implements `org.freedesktop.secrets` on the user bus.
 - **Contract:** freedesktop Secret Service API. Apps (including Metis via
   `metis-secrets` / `oo7`, and third-party libsecret clients) talk D-Bus — not a
   Metis-private store.
-- **Default:** session start launches `metis-secretsd` when the bus name is free.
+- **Default:** session start launches `metis-secretsd` when the bus name is free
+  and the user has no existing GNOME login keyring.
 - **Compatible:** if another provider already owns `org.freedesktop.secrets`
   (KeePassXC, KWallet, pass-secret-service, gnome-keyring, …), leave it alone.
+  If `~/.local/share/keyrings/login.keyring` (or `user.keystore`) already
+  exists, `metis-session` starts `gnome-keyring-daemon` instead of
+  `metis-secretsd`. GDM used to unlock that keyring before the session;
+  greetd's Metis PAM stack does the same with `pam_gnome_keyring`. Starting an
+  empty Metis vault in front of it hides Chrome's `Chrome Safe Storage` key, so
+  saved site logins and encrypted bookmarks look gone.
 - **Packaging:** D-Bus activation lives at
   `/usr/share/metis/dbus-1/services/org.freedesktop.secrets.service` (and
   `metis-session` prepends `/usr/share/metis` to `XDG_DATA_DIRS`). Do **not**

@@ -1,15 +1,22 @@
 //! Local accounts shown in the user list (read from `/etc/passwd`, no
 //! AccountsService dependency).
 
+use std::path::{Path, PathBuf};
+
 const PASSWD_PATH: &str = "/etc/passwd";
 const MIN_UID: u32 = 1000;
 const MAX_UID: u32 = 60000;
+/// Login-screen photos larger than this are ignored so a bad file cannot stall
+/// the greeter. Settings already caps uploads at 2 MiB.
+const AVATAR_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const ACCOUNTS_SERVICE_ICONS: &str = "/var/lib/AccountsService/icons";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalUser {
     pub name: String,
     pub display_name: String,
     pub uid: u32,
+    pub home: String,
 }
 
 fn is_login_shell(shell: &str) -> bool {
@@ -34,6 +41,7 @@ pub fn parse_passwd(text: &str) -> Vec<LocalUser> {
                 return None;
             }
             let gecos = fields[4].split(',').next().unwrap_or("").trim();
+            let home = fields[5].trim();
             Some(LocalUser {
                 name: name.to_string(),
                 display_name: if gecos.is_empty() {
@@ -42,6 +50,7 @@ pub fn parse_passwd(text: &str) -> Vec<LocalUser> {
                     gecos.to_string()
                 },
                 uid,
+                home: home.to_string(),
             })
         })
         .collect();
@@ -62,6 +71,47 @@ pub fn load_local_users() -> Vec<LocalUser> {
             Vec::new()
         }
     }
+}
+
+/// Picture for the login card: `~/.face`, `~/.face.icon`, then the
+/// AccountsService icon GDM uses.
+///
+/// The greeter user often cannot enter a home directory (`0750`), so an
+/// unreadable `~/.face` falls through to `/var/lib/AccountsService/icons`.
+pub fn avatar_path_for(username: &str, home: Option<&str>) -> Option<PathBuf> {
+    let username = username.trim();
+    if username.is_empty() {
+        return None;
+    }
+    if let Some(home) = home.map(str::trim).filter(|home| !home.is_empty()) {
+        for candidate in [
+            Path::new(home).join(".face"),
+            Path::new(home).join(".face.icon"),
+        ] {
+            if usable_avatar(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    accounts_service_icon(username).filter(|path| usable_avatar(path))
+}
+
+fn accounts_service_icon(username: &str) -> Option<PathBuf> {
+    if username.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let path = Path::new(ACCOUNTS_SERVICE_ICONS).join(username);
+    path.is_file().then_some(path)
+}
+
+fn usable_avatar(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > AVATAR_MAX_BYTES {
+        return false;
+    }
+    std::fs::File::open(path).is_ok()
 }
 
 #[cfg(test)]
@@ -87,6 +137,41 @@ short:x:1003
         assert_eq!(names, ["drose", "zoe"]);
         assert_eq!(users[0].display_name, "Derrick Rose");
         assert_eq!(users[0].uid, 1000);
+        assert_eq!(users[0].home, "/home/drose");
         assert_eq!(users[1].display_name, "zoe");
+        assert_eq!(users[1].home, "/home/zoe");
+    }
+
+    #[test]
+    fn avatar_falls_back_to_accounts_service_when_home_is_missing() {
+        let path = avatar_path_for("drose", None);
+        if Path::new("/var/lib/AccountsService/icons/drose").is_file() {
+            assert_eq!(
+                path.as_deref(),
+                Some(Path::new("/var/lib/AccountsService/icons/drose"))
+            );
+        } else {
+            assert_eq!(path, None);
+        }
+        assert_eq!(avatar_path_for("", Some("/home/drose")), None);
+        assert_eq!(avatar_path_for("../etc/passwd", None), None);
+    }
+
+    #[test]
+    fn avatar_prefers_readable_home_face() {
+        let dir = std::env::temp_dir().join(format!(
+            "metis-greeter-avatar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let face = dir.join(".face");
+        std::fs::write(&face, b"png").expect("write face");
+        let found = avatar_path_for("nobody-metis-avatar", Some(dir.to_str().expect("utf8")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.as_deref(), Some(face.as_path()));
     }
 }

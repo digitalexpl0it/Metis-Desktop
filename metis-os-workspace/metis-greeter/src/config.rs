@@ -6,22 +6,14 @@
 
 use std::path::PathBuf;
 
-use metis_config::ThemeMode;
-use serde::Deserialize;
+pub use metis_config::GreeterFile as GreeterConfig;
 
-const CONFIG_PATH: &str = "/etc/metis/greeter.json";
+const CONFIG_PATH: &str = metis_config::GREETER_CONFIG_PATH;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct GreeterConfig {
-    /// Session command, e.g. `"metis-session"`.
-    pub default_session: Option<String>,
-    /// Username preselected in the user list.
-    pub last_user: Option<String>,
-    /// `light` / `dark` / `system` (defaults to the Metis UI default).
-    pub theme: Option<ThemeMode>,
-    /// Wallpaper image path (defaults to the bundled Metis wallpaper).
-    pub wallpaper: Option<PathBuf>,
+/// Should the code panel embed the IdP's page?
+pub fn web_view_enabled(config: &GreeterConfig) -> bool {
+    let env_off = std::env::var_os("METIS_GREETER_NO_WEBVIEW").is_some_and(|v| v == "1");
+    crate::webview::available() && config.idp_web_view.unwrap_or(true) && !env_off
 }
 
 fn config_path() -> PathBuf {
@@ -52,6 +44,7 @@ pub fn load() -> GreeterConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use metis_config::ThemeMode;
 
     #[test]
     fn parses_partial_config() {
@@ -59,6 +52,12 @@ mod tests {
         assert_eq!(cfg.last_user.as_deref(), Some("jane"));
         assert_eq!(cfg.theme, Some(ThemeMode::Light));
         assert!(cfg.default_session.is_none());
+    }
+
+    #[test]
+    fn web_view_can_be_turned_off() {
+        let cfg = parse(r#"{"idp_web_view":false}"#).unwrap();
+        assert!(!web_view_enabled(&cfg));
     }
 
     #[test]

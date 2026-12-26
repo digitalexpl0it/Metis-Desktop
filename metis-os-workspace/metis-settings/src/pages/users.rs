@@ -159,6 +159,9 @@ pub fn build() -> gtk::Widget {
     profile_body.append(&actions);
     content.append(&profile_card);
 
+    // ---- Work or school account (Phase 27 self-link) ----------------------
+    content.append(&super::users_idp::section());
+
     // ---- SSH keys (Phase 22 §C) -------------------------------------------
     content.append(&build_ssh_keys_section());
 

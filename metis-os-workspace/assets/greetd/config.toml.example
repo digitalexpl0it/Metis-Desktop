@@ -9,9 +9,13 @@ vt = 1
 [default_session]
 # cage is a single-window kiosk compositor; -s allows VT switching
 # (Ctrl+Alt+F3 rescue TTY) while the greeter is up.
-command = "cage -s -- metis-greeter"
+# systemd-cat sends cage and greeter logs to the journal instead of the VT.
+# The cursor env keeps the pointer at the normal 24 px size under cage 0.2.1.
+command = "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 cage -s -- metis-greeter"
 user = "greeter"
 
 [general]
-# PAM service used to authenticate the user (/etc/pam.d/greetd).
-service = "greetd"
+# PAM service used to authenticate the user: /etc/pam.d/metis-greeter, which
+# Settings -> Sign-in & Identity (metis-authctl) switches between local
+# passwords, local + work account, and work account only.
+service = "metis-greeter"

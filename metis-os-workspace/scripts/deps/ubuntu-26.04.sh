@@ -33,6 +33,8 @@ METIS_APT_PACKAGES=(
   libgles2-mesa-dev
   libdisplay-info-dev
   libpam0g-dev
+  # metis-greeter: identity provider sign-in page (WebKitGTK 6).
+  libwebkitgtk-6.0-dev
   libpipewire-0.3-dev
   liblcms2-dev
   libwayland-dev
