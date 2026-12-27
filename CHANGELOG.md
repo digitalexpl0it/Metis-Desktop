@@ -5,7 +5,7 @@ All notable changes to Metis are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.1.0.37] - 2026-12-27
 
 ### Security
 
@@ -109,6 +109,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   (Arch) unless built with `--no-default-features`.
 - **NixOS:** `programs.metis.greeter.signIn.mode` (`local` / `local-idp` /
   `idp`) and `.idp` generate the `metis-greeter` PAM service.
+- **Users → Work or school account.** The signed-in user can link or unlink
+  their own Okta / OIDC identity after a browser sign-in. The helper
+  re-verifies the ID token and binds only that user's account. PolicyKit
+  asks for the user's password (`auth_self`), not an administrator password.
+  `policy.allow_self_link` (default true) can turn this off.
 
 ### Changed
 
@@ -133,23 +138,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Login screen contrast and handoff.** Sign-in buttons use dark text on the
   bright cyan accent, and a successful sign-in fades the greeter to black
   before the desktop starts on a blank console.
-
-### Added
-
-- **Users → Work or school account.** The signed-in user can link or unlink
-  their own Okta / OIDC identity after a browser sign-in. The helper
-  re-verifies the ID token and binds only that user's account. PolicyKit
-  asks for the user's password (`auth_self`), not an administrator password.
-  `policy.allow_self_link` (default true) can turn this off.
-
-### Changed
-
 - **Users → Work or school account.** The card shows the identity provider,
   local account, provider identity, and whether the login screen can use
   that account. Unlink sits on the account row.
-
-### Changed
-
 - **Metis sessions use the Metis keyring.** `metis-secretsd` owns
   `org.freedesktop.secrets`. Existing GNOME login-keyring items are copied
   into the Metis vault. Password and Okta sign-in unlock that vault with no

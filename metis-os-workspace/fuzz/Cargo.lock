@@ -637,7 +637,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "metis-config"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "chrono",
  "directories",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "metis-grid"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "serde",
  "serde_json",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "metis-oidc"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "metis-protocol"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "libc",
  "metis-grid",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "metis-remote"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "image",
  "libc",
@@ -789,7 +789,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "pam-metis"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "libc",
  "metis-oidc",

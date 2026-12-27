@@ -223,7 +223,7 @@ Before a release build, sync (also done automatically by `package-deb.sh`):
 # Alias: ./scripts/sync-versions.sh (same script)
 ```
 
-Current workspace crate version is `0.1.36` (product / GitHub `0.1.0.36`).
+Current workspace crate version is `0.1.37` (product / GitHub `0.1.0.37`).
 
 Shared FHS staging: [`scripts/stage-fhs.sh`](../metis-os-workspace/scripts/stage-fhs.sh)
 (used by the deb, both Arch PKGBUILDs, and the Nix `postInstall`). `PAM_FLAVOR`
