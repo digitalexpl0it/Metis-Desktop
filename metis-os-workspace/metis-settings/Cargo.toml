@@ -12,7 +12,7 @@ glib = "0.22"
 gio = "0.22"
 gio-unix = "0.22"
 tokio = { version = "1.0", features = ["rt", "rt-multi-thread", "macros", "time"] }
-zbus = { version = "6", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls-no-provider", "blocking"] }
 # aws-lc-rs: hybrid X25519+ML-KEM key exchange (rustls deprecated the ring provider).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

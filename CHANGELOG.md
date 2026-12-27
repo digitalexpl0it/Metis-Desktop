@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## Unreleased
 
+### Security
+
+- **D-Bus connections stay up after an unknown header field.** `zbus` is
+  updated to 6.9.0 ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)).
+  Older 6.x stopped reading the bus when a message carried a header field
+  it did not recognise, so the shell, portal, Settings, PolicyKit agent,
+  keyring, Viewer, and native RDP host could go silent until restart.
+  Unknown fields are ignored, as the D-Bus specification requires.
+
 ### Added
 
 - **Login-screen upgrades refresh themselves.** Installing or updating the

@@ -34,7 +34,7 @@ tracing-subscriber = { workspace = true }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon = "0.9"
-zbus = { version = "6", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio"] }
 
 [build-dependencies]
 pkg-config = "0.3"
