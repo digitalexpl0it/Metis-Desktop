@@ -147,26 +147,26 @@ Expected in a VM, not bugs:
 
 ### Greeter (preview)
 
-`metis-greeter` is an early Metis login screen for
+`metis-greeter` is the Metis login screen for
 [greetd](https://sr.ht/~kennylevinsen/greetd/), hosted by the `cage` kiosk
-compositor. It does local password login only for now (see
-[`decisions/enterprise-login.md`](decisions/enterprise-login.md) for the
-Okta / Entra / YubiKey roadmap). **Only try it in a VM, and take a snapshot
-first**: a broken greeter means no graphical login.
+compositor. Packages install `/usr/bin/metis-greeter`. Local password login is
+the default; Okta / OpenID Connect is opt-in (see
+[`decisions/enterprise-login.md`](decisions/enterprise-login.md)).
+**Only try a display-manager switch in a VM, and take a snapshot first**: a
+broken greeter means no graphical login.
 
 1. Snapshot the VM (virt-manager → **Snapshots** → **+**).
-2. Install greetd and cage, then build the greeter in the guest (the
-   package doesn't ship it yet):
+2. Install the Metis package (it ships `metis-greeter`), then greetd and cage
+   if they are not already present:
 
    ```bash
-   sudo pacman -S --needed greetd cage
-   cd Metis/metis-os-workspace
-   cargo build --release -p metis-greeter
-   sudo install -Dm755 target/release/metis-greeter /usr/local/bin/metis-greeter
+   sudo pacman -U ./metis-desktop-VERSION-1-x86_64.pkg.tar.zst
+   sudo pacman -S --needed greetd cage webkitgtk-6.0
    ```
 
-   Or build on the host and copy it in:
-   `scp target/release/metis-greeter user@<vm-ip>:` then `sudo install` as above.
+   A from-source tree can still build the greeter with
+   `cargo build --release -p metis-greeter` and install it to
+   `/usr/local/bin/metis-greeter`.
 3. Preview it from a TTY first (Ctrl+Alt+F3, log in). Demo mode doesn't
    talk to greetd: any user with the password `demo` "signs in", which just
    exits the greeter (and cage), so nothing is started:
@@ -177,6 +177,7 @@ first**: a broken greeter means no graphical login.
    The preview is a window on the current desktop, so it can be shorter than
    the real login screen. The clock stays above the login card either way.
    Top-right Network and Bluetooth menus talk to NetworkManager and BlueZ.
+   Suspend, Restart, and Power off use logind.
    ```
 
 4. Point greetd at it and swap display managers. Easiest: Settings →
@@ -185,7 +186,7 @@ first**: a broken greeter means no graphical login.
    login-screen on`. By hand:
 
    ```bash
-   sudo install -Dm644 assets/greetd/config.toml.example /etc/greetd/config.toml
+   sudo install -Dm644 /usr/share/metis/greetd/config.toml.example /etc/greetd/config.toml
    sudo systemctl disable sddm
    sudo systemctl enable greetd
    sudo reboot
@@ -203,7 +204,9 @@ first**: a broken greeter means no graphical login.
    }
    ```
 
-   `background` is `default` (bundled Metis wallpaper), `wallpaper` (a snapshot
+   `default_session` is the command or session id selected when the login
+   screen first appears (`metis-session` or `metis`). `background` is
+   `default` (bundled Metis wallpaper), `wallpaper` (a snapshot
    of the desktop background), `picture`, `solid`, or `gradient`. A legacy file
    that only sets `wallpaper` is treated as a picture. Settings → Background →
    **Login screen** writes this through `metis-authctl greeter-background`;
@@ -211,9 +214,13 @@ first**: a broken greeter means no graphical login.
    cannot read home directories. `/var/lib/metis` is `0755` so that user can
    open the copy; `/var/lib/metis/auth` stays `0700`. Missing `background` and
    `wallpaper` keeps the bundled wallpaper from `/usr/share/metis/wallpapers`.
-5. Pick your user, type your password, **Sign in**. The greeter fades to
-   black, the console stays black, and greetd starts `metis-session`. A wrong
-   password shows an error and lets you retry. After password or Okta
+5. Pick your user, choose a **Session** if more than one desktop is
+   installed, type your password, **Sign in**. Organisation sign-in (Okta
+   and other IdPs) is offered for a Metis session; another desktop uses
+   the local password. The greeter fades to
+   black, the console stays black, and greetd starts the selected session
+   (`metis-session` by default). A wrong password shows an error and lets
+   you retry. After password or Okta
    sign-in, Metis unlocks its keyring with no extra password prompt and
    Chrome can read saved site logins that were imported from a previous
    GNOME keyring. After updating Metis, re-apply sign-in (`sudo
@@ -237,9 +244,11 @@ is drawn. The login card shows each user’s desktop picture as a small circle
 above the hostname (`~/.face`, `~/.face.icon`, or
 `/var/lib/AccountsService/icons/<username>` when the home directory is not
 readable by the greeter). The greetd command still
-sets `XCURSOR_SIZE=24` and a software cursor. After updating Metis, run
-**Set up…** again (or `sudo metis-authctl login-screen setup`) so greetd
-picks up the new command, and reinstall `metis-greeter`.
+sets `XCURSOR_SIZE=24` and a software cursor, and copies the system keyboard
+layout into `XKB_DEFAULT_*` so cage types the same layout as the desktop.
+After updating Metis, run **Set up…** again (or `sudo metis-authctl
+login-screen setup`) so greetd picks up the new command, and reinstall
+`metis-greeter`.
 
 **Rollback:** switch to a TTY (Ctrl+Alt+F3), log in, then
 `sudo metis-authctl login-screen off && sudo reboot` (if you switched with

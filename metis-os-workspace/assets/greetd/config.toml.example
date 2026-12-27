@@ -11,7 +11,9 @@ vt = 1
 # (Ctrl+Alt+F3 rescue TTY) while the greeter is up.
 # systemd-cat sends cage and greeter logs to the journal instead of the VT.
 # The cursor env keeps the pointer at the normal 24 px size under cage 0.2.1.
-command = "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 cage -s -- metis-greeter"
+# XKB_DEFAULT_* follows the system keyboard layout; login-screen setup writes
+# the live values from /etc/default/keyboard.
+command = "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_LAYOUT=us cage -s -- metis-greeter"
 user = "greeter"
 
 [general]

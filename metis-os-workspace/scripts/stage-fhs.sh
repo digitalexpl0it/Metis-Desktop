@@ -131,10 +131,11 @@ mkdir -p \
   "$STAGE/usr/share/polkit-1/rules.d" \
   "$STAGE/$PREFIX_LIBDIR/security" \
   "$STAGE/usr/share/metis/pam.d" \
+  "$STAGE/usr/share/metis/greetd" \
   "$STAGE/etc/pam.d"
 
 rel="$CARGO_TARGET_DIR/release"
-for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote metis-rdp-host metis-polkit-agent metis-viewer metis-gamingd metis-screenshot metis-encode-probe metis-rudp-host metis-secretsd metis-secrets-login metis-indexd metis-ssh-askpass metis-authctl; do
+for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote metis-rdp-host metis-polkit-agent metis-viewer metis-gamingd metis-screenshot metis-encode-probe metis-rudp-host metis-secretsd metis-secrets-login metis-indexd metis-ssh-askpass metis-authctl metis-greeter; do
   require_bin "$rel/$bin"
   install -Dm755 "$rel/$bin" "$STAGE/usr/bin/$bin"
 done
@@ -203,6 +204,11 @@ install -Dm644 "$WORKSPACE/packaging/polkit/org.metis.policy" \
   "$STAGE/usr/share/polkit-1/actions/org.metis.policy"
 install -Dm644 "$WORKSPACE/packaging/polkit/49-metis-greeter.rules" \
   "$STAGE/usr/share/polkit-1/rules.d/49-metis-greeter.rules"
+# Example only — packages never overwrite an existing greetd config or switch
+# the display manager. Settings / metis-authctl login-screen setup write the
+# live /etc/greetd/config.toml when an administrator asks.
+install -Dm644 "$ASSETS_DIR/greetd/config.toml.example" \
+  "$STAGE/usr/share/metis/greetd/config.toml.example"
 
 log "Staging bundled wallpapers…"
 shopt -s nullglob

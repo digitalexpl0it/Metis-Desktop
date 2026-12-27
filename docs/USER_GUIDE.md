@@ -1168,8 +1168,10 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
 - **Sign-in & Identity** (preview) — how people sign in on the Metis login
   screen (greetd + `metis-greeter`): **Local passwords**, **Local password or
   organisation account** (the login card shows icon buttons for Password and
-  Okta; choosing Okta opens Okta's own sign-in page in a panel beside the
-  card, already filled with the linked account. If Okta shows the username
+  Okta when **Metis** is the selected session; choosing Okta opens Okta's
+  own sign-in page in a panel beside the
+  card, already filled with the linked account. Another desktop uses the
+  local password. If Okta shows the username
   field, the login screen fills it from the linked account and continues
   when that field already holds the same email, so Okta can ask for MFA.
   Okta then asks for whatever its policy requires (a password and Okta
@@ -1205,11 +1207,14 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   **Set up…** (writes `/etc/greetd/config.toml` with a backup and points greetd
   at the Metis sign-in settings), and **Preview** opens the login screen in
   demo mode. After a Metis update, **Set up…** appears again if greetd is still
-  using an older login command. The switch turns it on (the current login screen, e.g. GDM or
+  using an older login command. Setup also copies this computer's keyboard
+  layout into the login command so typing at the greeter matches the desktop.
+  The switch turns it on (the current login screen, e.g. GDM or
   SDDM, is remembered and disabled for the next boot) and off (that login
   screen comes back). Nothing changes until you restart; **Restart now**
-  appears when a switch is pending. After updating Metis, reinstall the
-  session (`run-metis.sh --install-session`) so `/usr/local/bin/metis-greeter`
+  appears when a switch is pending. Packages install `/usr/bin/metis-greeter`.
+  After a from-source update, reinstall the session
+  (`run-metis.sh --install-session`) so `/usr/local/bin/metis-greeter`
   is the new binary before you turn the login screen on. If the new login
   screen does not come up, press Ctrl+Alt+F3, sign in on the text console and
   run `sudo metis-authctl login-screen off`, then reboot. Once the Metis login
@@ -1226,6 +1231,16 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   turn Bluetooth off and on. The Network menu shows **Connected to** the
   current Wi-Fi name; click another name once to enter its password. If a
   Bluetooth mouse is missing at boot, use **Restart Bluetooth**.
+  **Suspend**, **Restart**, and **Power off** sit under the login card.
+  When more than one desktop is installed, a **Session** list on the login
+  card chooses what starts after sign-in: Metis, Ubuntu, Sway, an Xorg
+  session, and any other entry in `wayland-sessions` or `xsessions`. The
+  last choice is remembered for the next login. With only Metis installed,
+  the list stays hidden and Metis starts as usual. Password and Okta (or
+  another organisation account) stay available for a Metis session. Choosing
+  another desktop hides those organisation options and asks for the local
+  password. An organisation-only login screen asks you to select Metis
+  before sign-in.
   After a successful sign-in
   the login screen fades to black and the desktop starts. On
   NixOS the mode

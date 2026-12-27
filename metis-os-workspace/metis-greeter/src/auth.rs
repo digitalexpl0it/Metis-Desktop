@@ -27,6 +27,8 @@ pub enum UiCommand {
     Login {
         username: String,
         method: Option<String>,
+        session_cmd: Vec<String>,
+        session_env: Vec<String>,
     },
     /// Answer the current prompt (`None` acknowledges / skips).
     Answer(Option<Zeroizing<String>>),
@@ -183,11 +185,20 @@ impl Worker {
 
     fn handle(&mut self, cmd: UiCommand) {
         match cmd {
-            UiCommand::Login { username, method } => {
+            UiCommand::Login {
+                username,
+                method,
+                session_cmd,
+                session_env,
+            } => {
                 self.cancel();
                 self.cancel.store(false, Ordering::SeqCst);
                 self.username.clone_from(&username);
                 self.method = method;
+                if !session_cmd.is_empty() {
+                    self.session_cmd = session_cmd;
+                    self.session_env = session_env;
+                }
                 match self.request(&GreetdRequest::CreateSession { username }) {
                     Ok(resp) => {
                         self.in_session = true;
@@ -504,6 +515,8 @@ mod tests {
         tx.send(UiCommand::Login {
             username: "jane".into(),
             method: method.map(str::to_string),
+            session_cmd: vec!["metis-session".into()],
+            session_env: Vec::new(),
         })
         .unwrap();
     }

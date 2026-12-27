@@ -31,6 +31,7 @@
   mesa,
   ffmpeg,
   freerdp,
+  webkitgtk_6_0,
   gettext,
   poppler-utils,
   makeWrapper,
@@ -109,6 +110,8 @@ rustPlatform.buildRustPackage rec {
     ffmpeg
     # metis-rdp-host: FreeRDP shadow server (portal ScreenCast capture).
     freerdp
+    # metis-greeter IdP sign-in page (WebKitGTK 6).
+    webkitgtk_6_0
   ];
 
   # Same binary set as scripts/package-deb.sh and the Arch PKGBUILD.
@@ -129,6 +132,7 @@ rustPlatform.buildRustPackage rec {
     "-p" "metis-indexd"
     "-p" "pam-metis"
     "-p" "metis-authctl"
+    "-p" "metis-greeter"
   ];
 
   doCheck = false;
@@ -179,7 +183,7 @@ rustPlatform.buildRustPackage rec {
       fi
     done
 
-    for bin in metis-session metis-settings metis-viewer metis-screenshot; do
+    for bin in metis-session metis-settings metis-viewer metis-screenshot metis-greeter; do
       wrapProgram "$out/bin/$bin" "''${gappsWrapperArgs[@]}" \
         --prefix PATH : ${lib.makeBinPath [ poppler-utils ]}
     done

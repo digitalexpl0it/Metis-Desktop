@@ -9,6 +9,20 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- **Packages ship `metis-greeter`.** The Ubuntu `.deb`, Arch packages, and Nix
+  build install the login-screen binary, WebKitGTK 6 runtime, and
+  `/usr/share/metis/greetd/config.toml.example`. Settings → **Metis login
+  screen** can then set up greetd without a from-source greeter install.
+- **Login screen session picker.** When more than one desktop is installed,
+  the Metis login screen lists Wayland and Xorg sessions from
+  `wayland-sessions` and `xsessions`, remembers the last choice, and starts
+  that session after sign-in. Organisation sign-in (Okta and other IdPs) is
+  offered for a Metis session; another desktop uses the local password.
+- **Login screen power buttons and keyboard layout.** Suspend, Restart, and
+  Power off on the Metis login screen are allowed for the greetd user by
+  `/usr/share/polkit-1/rules.d/49-metis-greeter.rules`. **Set up…** copies
+  this computer's keyboard layout into the greetd command so typing at the
+  greeter matches the desktop.
 - **Login screen Network and Bluetooth menus.** The greeter has top-right
   controls to join Wi-Fi or Ethernet and to turn Bluetooth off and on or
   restart it, so a mouse that did not appear at boot can reconnect before
@@ -16,7 +30,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   on another network opens the password box. Packages and
   `run-metis.sh --install-session` install
   `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` so the greetd user
-  can save a new NetworkManager connection.
+  can save a new NetworkManager connection and use Suspend / Restart /
+  Power off.
 - **Settings → Background → Login screen.** Choose the greetd login-screen
   background the same way as the lock screen: Metis default, a snapshot of
   the desktop background, a picture, a solid colour, or a gradient. Apply
@@ -29,10 +44,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   brings back the previous display manager (GDM, SDDM, …) at the next boot.
   Also available as `metis-authctl login-screen [status|install|setup|on|off]`
   (rescue from a TTY: `sudo metis-authctl login-screen off`).
-- **Login screen preview (`metis-greeter`).** A greetd greeter with wallpaper,
-  clock, user picker, multi-prompt PAM conversation and power buttons; try it
-  with `metis-greeter --demo` (no greetd needed). Not installed or enabled by
-  default; see `docs/ARCH.md` § Greeter (preview).
+- **Login screen (`metis-greeter`).** Packages install `/usr/bin/metis-greeter`
+  with wallpaper, clock, user picker, multi-prompt PAM conversation and power
+  buttons. Try it with `metis-greeter --demo` (no greetd needed; demo mode
+  leaves power actions off). The display
+  manager is not switched until an administrator turns the Metis login screen
+  on; see `docs/ARCH.md` § Greeter (preview). Ubuntu recommends `greetd` and
+  `cage`; Arch lists them as optional.
 - **`metis-oidc` + `metis-oidc-probe`.** Shared OIDC core (discovery, RFC 8628
   device flow, local ID-token verification, MFA and fresh-sign-in checks,
   account linking) for the upcoming enterprise sign-in, plus a CLI to verify a

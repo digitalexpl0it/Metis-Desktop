@@ -250,6 +250,8 @@ Time / Updates settings use the same agent with actions in
 `/usr/share/polkit-1/actions/org.metis.policy` when updating `metis-remote`).
 `packaging/polkit/49-metis-greeter.rules` installs to
 `/usr/share/polkit-1/rules.d/` with `run-metis.sh --install-session`.
+It lets the greetd user join Wi-Fi, save NetworkManager connections, and
+use the login-screen Suspend / Restart / Power off buttons.
 On Ubuntu polkit 127+, keep `polkit-agent-helper.socket` enabled so the agent
 can authenticate via `/run/polkit/agent-helper.socket` without a setuid helper.
 See USER_GUIDE → Remote desktop / Users / Updates.

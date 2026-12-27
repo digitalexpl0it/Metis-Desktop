@@ -361,7 +361,9 @@ continues when the field already holds that email.
    If it maps to nothing, **Link to a local account…** fills in the link.
 3. Pick a mode: **Local passwords**, **Local password or organisation
    account** (recommended while rolling out) or **Organisation account only**
-   (asks you to confirm a break-glass path first).
+   (asks you to confirm a break-glass path first). Organisation sign-in is
+   offered when the login screen's **Session** is Metis; another desktop
+   uses the local password.
 4. **Apply…** shows what the login screen will offer and asks for an
    administrator password. A backup is kept; **Undo** restores it.
 5. If the banner says the login screen does not use these settings yet, press

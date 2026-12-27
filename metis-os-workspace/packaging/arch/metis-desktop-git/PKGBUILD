@@ -45,6 +45,7 @@ depends=(
   bluez
   packagekit
   polkit
+  webkitgtk-6.0
   fcitx5
   fcitx5-gtk
   fcitx5-qt
@@ -73,6 +74,8 @@ optdepends=(
   'poppler: pdftotext / pdftoppm for File search PDF index + first-page preview'
   'libreoffice-still: Office text preview in File search (or libreoffice-fresh)'
   'libreoffice-fresh: Office text preview in File search (or libreoffice-still)'
+  'greetd: Metis login screen display manager'
+  'cage: kiosk compositor that hosts metis-greeter'
 )
 makedepends=(
   'rust>=1.95'
@@ -93,6 +96,7 @@ _metis_bins=(
   metis-compositor metis-shell metis-settings metis-portal metis-remote
   metis-rdp-host metis-polkit-agent metis-viewer metis-screenshot metis-gaming
   metis-encode metis-rudp-host metis-secretsd metis-indexd pam-metis metis-authctl
+  metis-greeter
 )
 
 pkgver() {

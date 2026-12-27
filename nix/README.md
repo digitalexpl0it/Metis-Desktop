@@ -37,6 +37,8 @@ Then run `sudo nixos-rebuild switch --flake .#myhost`, log out, and pick
 The module enables:
 
 - the greeter session entry (`services.displayManager.sessionPackages`)
+- `metis-greeter` in the package (`$out/bin/metis-greeter`); greetd itself is
+  still host config, and enabling Metis does not switch the display manager
 - the Metis xdg-desktop-portal backend plus `xdg-desktop-portal-gtk`
 - PolicyKit
 - a `metis` PAM service, used by the lock screen and Metis Remote login

@@ -67,9 +67,9 @@ daemons, …) must appear in `Depends` / `Recommends` / `Suggests` (and in
 
 | Field | Role |
 |-------|------|
-| **Depends** | Required for a usable Metis session **and** first-class shell/Settings surfaces that are empty or wrong without the host (GTK ≥ 4.22, layer-shell ≥ 1.3, seat, DRM, **PipeWire session audio** (`pipewire` / `pipewire-pulse` / `wireplumber`), **`libpulse0` + `pulseaudio-utils`** (`pactl`), **`libopus0`**, **`libasound2`** (Viewer cpal), kitty, portals, polkit, **NetworkManager**, OCR/FFmpeg, …) |
+| **Depends** | Required for a usable Metis session **and** first-class shell/Settings surfaces that are empty or wrong without the host (GTK ≥ 4.22, layer-shell ≥ 1.3, seat, DRM, **PipeWire session audio** (`pipewire` / `pipewire-pulse` / `wireplumber`), **`libpulse0` + `pulseaudio-utils`** (`pactl`), **`libopus0`**, **`libasound2`** (Viewer cpal), kitty, portals, polkit, **NetworkManager**, OCR/FFmpeg, **WebKitGTK 6** (`libwebkitgtk-6.0-4` / `webkitgtk-6.0`) for the packaged `metis-greeter`, …) |
 | **Bundled** | Nothing by default; `BUNDLE_GTK4_LAYER_SHELL=1` is a fallback for build images without `libgtk4-layer-shell-dev` |
-| **Recommends** | Installed by default with apt: portal helpers, volumes, **nftables**, **UPower**, **BlueZ**, **PackageKit** (`pkcon`), OpenVPN NM plugin, **openssh-client** (session `ssh-agent` / vault SSH keys), **Fcitx5** (+ GTK/Qt frontends + config tool) for Wayland IME, **VAAPI drivers** (Metis Remote hardware encode) and **`pci.ids`** (GPU names in the encode GPU picker; Arch `hwdata` optdepend) |
+| **Recommends** | Installed by default with apt: portal helpers, volumes, **nftables**, **UPower**, **BlueZ**, **PackageKit** (`pkcon`), OpenVPN NM plugin, **openssh-client** (session `ssh-agent` / vault SSH keys), **Fcitx5** (+ GTK/Qt frontends + config tool) for Wayland IME, **VAAPI drivers** (Metis Remote hardware encode) and **`pci.ids`** (GPU names in the encode GPU picker; Arch `hwdata` optdepend), **greetd** and **cage** (hosts the packaged `metis-greeter`; Settings can still install them). Arch lists greetd and cage as `optdepends`. Packages never switch the display manager. |
 | **Suggests** | Optional / heavy: gnome-keyring (alternate Secret Service; Metis ships `metis-secretsd`), GRD, FreeRDP client, GameMode, Flatpak, fwupd, printers, biometrics, `wireguard-tools`, IBus, Fcitx5 language engines (`fcitx5-chinese-addons`, `fcitx5-mozc`, …) |
 
 WSL / containers that already manage networking outside NetworkManager can
@@ -237,9 +237,11 @@ switches sign-in mode, upgrades keep their stack.
 ## GitHub Actions
 
 Release: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
-Tag `v*` builds the **ubuntu26.04** `.deb` (in `ubuntu:26.04`) and the Arch
+Tag `v*` builds the **ubuntu26.04** `.deb` (in `ubuntu:26.04`, including
+`libwebkitgtk-6.0-dev` so `metis-greeter` links) and the Arch
 **`.pkg.tar.zst`** (makepkg in `archlinux:latest`, then a `pacman -U` smoke
-test) and attaches both to the GitHub Release.
+test that the greeter binary is installed) and attaches both to the GitHub
+Release.
 
 [`ci.yml`](../.github/workflows/ci.yml): fmt, clippy, tests and `cargo deny` on
 Ubuntu 26.04 (the floor, with `pkg-config` version checks), plus clippy + tests
@@ -252,7 +254,7 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 
 | Path | Role |
 |------|------|
-| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,secrets-login,ssh-askpass,authctl}` | Binaries |
+| `/usr/bin/metis-{compositor,shell,settings,portal,remote,viewer,gamingd,polkit-agent,secretsd,secrets-login,ssh-askpass,authctl,greeter}` | Binaries |
 | `/usr/bin/metis-session` | Greeter session launcher |
 | `/usr/share/metis/dbus-1/services/org.freedesktop.secrets.service` | Activates `metis-secretsd` (Metis-scoped; not `/usr/share/dbus-1/services/`, which gnome-keyring owns) |
 | `/usr/share/wayland-sessions/metis.desktop` | Session entry |
@@ -260,13 +262,14 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 | `/usr/share/applications/metis-*.desktop` + icons | Settings / Viewer |
 | `/usr/share/metis/{wallpapers,widgets,locale}` | Assets / i18n |
 | `/usr/share/polkit-1/actions/org.metis.policy` | Polkit actions for `metis-remote` (accounts, datetime, firewall, updates apply/configure, …) and `metis-authctl` (`org.metis.auth.configure`, `.rollback`, `.list-links`, `.manage-links`, `.login-screen`, `.greeter-background`; admin auth, no `auth_admin_keep` on writes). Self-link: `.my-link` (active session), `.link-self` / `.unlink-self` (`auth_self`) |
-| `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` | Lets the greetd login-screen user (`_greetd` / `greeter`) join Wi-Fi or Ethernet and save NetworkManager system connections |
+| `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` | Lets the greetd login-screen user (`_greetd` / `greeter`) join Wi-Fi or Ethernet, save NetworkManager system connections, and use Suspend / Reboot / Power off |
 | `/usr/bin/metis-polkit-agent` / `/usr/libexec/metis-polkit-agent` | Metis PolicyKit auth agent (session password dialogs) |
 | `/etc/pam.d/metis` | Lock-screen / Metis Remote PAM (`pam-metis` on Ubuntu, `pam-metis.arch` on Arch; NixOS generates it) |
 | `<libdir>/security/pam_metis.so` | Okta / OIDC sign-in PAM module (`pam-metis` crate): `usr/lib/x86_64-linux-gnu/security/` on Ubuntu, `usr/lib/security/` on Arch and Nix. Built by `cargo build --release -p pam-metis` (a `cdylib`, so `stage-fhs.sh` takes it from `release/libpam_metis.so`, or `PAM_METIS_SO`). Needs `ca-certificates` at runtime (system trust store). |
 | `/etc/pam.d/metis-greeter` | PAM service of the Metis login screen (local passwords as shipped; rewritten by Settings → Sign-in & Identity / `metis-authctl set-mode`, backups in `/var/lib/metis/auth/backups/`). Writes a login ticket so `metis-secretsd` unlocks at sign-in, including after Okta (`session pam_metis`). Conffile / `backup=` |
 | `/etc/metis/greeter.json` | Login-screen session, theme, IdP web view, and background. Written by `metis-authctl greeter-background` / Settings → Background. Picture copies live in `/var/lib/metis/greeter` (`0755` dir, `0644` files). `/var/lib/metis` is `0755` so the greeter can read them; `/var/lib/metis/auth` stays `0700`. |
 | `/usr/share/metis/pam.d/metis-okta` | Example stack for `pam_metis` (`required`, flavour-specific). **Not** copied to `/etc/pam.d`; an administrator opts in (`docs/OKTA_SETUP.md` § 7). Nothing in `/etc/pam.d` references `pam_metis` by default. |
+| `/usr/share/metis/greetd/config.toml.example` | Example greetd config that starts `cage -s -- metis-greeter`. Packages never write `/etc/greetd/config.toml`; Settings → Sign-in & Identity or `metis-authctl login-screen setup` does that when an administrator asks. Setup copies the system keyboard layout (`/etc/default/keyboard`, or Xorg `00-keyboard.conf`) into cage's `XKB_DEFAULT_*` environment. |
 
 ## Explicit non-goals (for now)
 

@@ -174,11 +174,15 @@ device-code phishing, and many tenants do. So Entra has two modes in
    hostname, from `~/.face`, `~/.face.icon`, or
    `/var/lib/AccountsService/icons/<username>` (the same files Metis
    Settings and GDM use).
+   When more than one session is installed, a **Session** list on the card
+   picks a Wayland or Xorg desktop from `wayland-sessions` / `xsessions`.
+   The last choice is stored under the greeter user's state directory.
 3. **Method picker** — a row of icon buttons (glyph over a short caption;
    tooltip and accessible label spell out "Sign in with Okta"): key for
    passwords, the IdP's `icon` (or a generic organisation icon), later a
    security key. Only enabled methods; default from `auth.json` and last-used
-   per user. `icon` is a Freedesktop icon name or an absolute `.svg`/`.png`
+   per user. The picker and IdP flow are shown for a Metis session. Another
+   desktop hides organisation sign-in and uses the local password. `icon` is a Freedesktop icon name or an absolute `.svg`/`.png`
    path (`metis_config::auth::valid_icon`: no `..`, size-capped at load, falls
    back to the generic icon). Metis ships no vendor logos; admins supply theirs,
    and file logos sit on a white badge so they stay legible on the accent fill.
@@ -205,8 +209,8 @@ device-code phishing, and many tenants do. So Entra has two modes in
 6. **Waiting / success / failure** — spinner while polling; inline errors
    (denied, expired, wrong account, offline) with **Try again** and **Use local
    sign-in** (if allowed).
-7. **Session start** — greeter sends `start_session(["metis-session"])` with
-   locale / keyboard layout env; fades out.
+7. **Session start** — greeter sends `start_session` with the selected
+   session command and `XDG_SESSION_*` environment; fades out.
 
 Other requirements:
 
@@ -219,19 +223,24 @@ Other requirements:
   hidden and the greeter draws the single 24 px pointer, using the page's
   hover role for hand and text. GTK 4.22 needs `wp_cursor_shape_v1`, which
   cage 0.2.1 does not provide.
-- `metis-i18n` with the system locale; keyboard layout switcher.
+- `metis-i18n` with the system locale. `login-screen setup` copies the
+  system keyboard layout (`/etc/default/keyboard` or Xorg
+  `00-keyboard.conf`) into cage's `XKB_DEFAULT_*` environment. A layout
+  picker on the login screen is still later work.
 - Accessibility: screen reader (AT-SPI in the greeter session), high contrast,
   large text, on-screen keyboard toggle.
-- Power menu: suspend / reboot / power off via logind (greetd's greeter user
-  needs the polkit rule shipped by the package).
+- Power menu: suspend / reboot / power off via logind. Packages ship
+  `49-metis-greeter.rules`, which allows those logind actions (including
+  multiple-sessions and the wall message) for a local `_greetd` /
+  `greeter` user.
 - Network: top-right Wi-Fi / Ethernet menu (`nmcli`) and a Bluetooth menu
   (`bluetoothctl`) with power, restart, and reconnect of paired devices.
   The Network menu labels the connected SSID; one click on another SSID
   asks for its password. Bluetooth queries do not use `bluetoothctl
   --timeout`, which waits out the timer even for `show`. `_greetd` /
-  `greeter` get a polkit rule for NetworkManager system connections
-  (`49-metis-greeter.rules`). Offline IdP methods stay visible until a
-  cached login exists.
+  `greeter` get a polkit rule for NetworkManager system connections and
+  login-screen power actions (`49-metis-greeter.rules`). Offline IdP
+  methods stay visible until a cached login exists.
 - Pointer clicks reach **Sign in** / **Sign in with Okta**; the Okta page
   loading spinner does not take those clicks.
 - Multi-monitor: card on the primary output, wallpaper on all.
@@ -689,12 +698,12 @@ are allowed for providers without discovery.
 
 | Item | Ubuntu `.deb` | Arch PKGBUILD(s) | NixOS module |
 |---|---|---|---|
-| greetd | `Depends: greetd` (or `Recommends`, see open questions) | `depends=(greetd)` | `services.greetd.enable` via `programs.metis.greeter.enable` |
-| `metis-greeter` binary | `/usr/bin` | `/usr/bin` | package output |
+| greetd / cage | `Recommends: greetd, cage` (Settings can still install them) | `optdepends` | host config (`services.greetd`); the package ships `metis-greeter` |
+| `metis-greeter` binary | `/usr/bin` (in `metis-desktop`) | `/usr/bin` (in `metis-desktop`) | package output |
 | `pam_metis.so` | `/usr/lib/x86_64-linux-gnu/security/` | `/usr/lib/security/` | `security.pam.services.metis-greeter` text |
 | `/etc/pam.d/metis-greeter` | `PAM_FLAVOR=debian` | `PAM_FLAVOR=arch` | generated |
 | `/etc/greetd/config.toml` | shipped as example; **not** auto-enabled over an existing DM | same | module option |
-| `greeter` user + polkit rule for power actions | postinst | `.install` / sysusers.d | module |
+| `greeter` user + polkit rule for power actions | greetd package + `/usr/share/polkit-1/rules.d/49-metis-greeter.rules` | same | module |
 | WebKitGTK 6 | `libwebkitgtk-6.0-4` | `webkitgtk-6.0` | `webkitgtk_6_0` |
 | `pam_u2f`, Himmelblau | `Recommends` / `Suggests` | `optdepends` | options |
 
@@ -762,9 +771,10 @@ are allowed for providers without discovery.
   (`docs/ARCH.md` § Greeter (preview)). The greeter asks for fullscreen
   after the window is mapped: cage 0.2.1 on Ubuntu 26.04 aborts
   (`surface->initialized`) if a client requests fullscreen before that.
-- `Depends` vs `Recommends` on greetd for the desktop package, or a separate
-  `metis-greeter` package (preferred: separate package so desktop-only installs
-  keep GDM/SDDM).
+- **Decided 2026-12-26:** `metis-greeter` ships in the `metis-desktop` package
+  so Settings can find `/usr/bin/metis-greeter`. greetd and cage stay
+  Recommends / optdepends; packages never switch the display manager, so
+  desktop-only installs keep GDM/SDDM.
 - NSS module for IdP users (no pre-created accounts) — defer; revisit if
   provisioning proves too limited.
 - WebAuthn/passkeys inside WebKitGTK 6 on the floor distros — measure in G0.

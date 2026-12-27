@@ -100,7 +100,8 @@ build_binaries() {
       -p metis-secretsd \
       -p metis-indexd \
       -p pam-metis \
-      -p metis-authctl
+      -p metis-authctl \
+      -p metis-greeter
   )
 }
 
@@ -113,11 +114,11 @@ write_control() {
       # Ubuntu 26.04 (resolute) ships libdisplay-info3 (0.3); libdisplay-info1 is gone.
       # Audio: libpulse0 (API), pulseaudio-utils (pactl), pipewire stack (session),
       # libopus0 (Metis Remote Opus), libasound2 (Viewer cpal).
-      depends="libgtk-4-1 (>= 4.22), libadwaita-1-0, libglib2.0-0t64 (>= 2.88), libpango-1.0-0, libcairo2, libgraphene-1.0-0, libseat1, libinput10, libudev1, libgbm1, libdrm2, libegl1, libgles2, libwayland-client0, libwayland-server0, libxkbcommon0, libpipewire-0.3-0t64 (>= 1.6), libpulse0, pulseaudio-utils, pipewire, pipewire-pulse, wireplumber, libopus0, libasound2t64, libssl3t64, libpam0g, ca-certificates, libdisplay-info3, libeis1, liblcms2-2, libfreerdp3-3, libfreerdp-server3-3, libfreerdp-shadow3-3, libfreerdp-shadow-subsystem3-3, libwinpr3-3, xdg-desktop-portal, kitty, pkexec, polkitd, network-manager"
+      depends="libgtk-4-1 (>= 4.22), libadwaita-1-0, libglib2.0-0t64 (>= 2.88), libpango-1.0-0, libcairo2, libgraphene-1.0-0, libseat1, libinput10, libudev1, libgbm1, libdrm2, libegl1, libgles2, libwayland-client0, libwayland-server0, libxkbcommon0, libpipewire-0.3-0t64 (>= 1.6), libpulse0, pulseaudio-utils, pipewire, pipewire-pulse, wireplumber, libopus0, libasound2t64, libssl3t64, libpam0g, ca-certificates, libdisplay-info3, libeis1, liblcms2-2, libfreerdp3-3, libfreerdp-server3-3, libfreerdp-shadow3-3, libfreerdp-shadow-subsystem3-3, libwinpr3-3, libwebkitgtk-6.0-4, xdg-desktop-portal, kitty, pkexec, polkitd, network-manager"
       if [[ "$BUNDLE_GTK4_LAYER_SHELL" != "1" ]]; then
         depends="${depends}, libgtk4-layer-shell0 (>= 1.3)"
       fi
-      recommends="xdg-desktop-portal-gtk, udisks2, gvfs, gvfs-fuse, nftables, upower, bluez, bluetooth, packagekit-tools, network-manager-openvpn, openssh-client, poppler-utils, fcitx5, fcitx5-frontend-gtk4, fcitx5-frontend-gtk3, fcitx5-frontend-qt5 | fcitx5-frontend-qt6, fcitx5-config-qt"
+      recommends="xdg-desktop-portal-gtk, udisks2, gvfs, gvfs-fuse, nftables, upower, bluez, bluetooth, packagekit-tools, network-manager-openvpn, openssh-client, poppler-utils, fcitx5, fcitx5-frontend-gtk4, fcitx5-frontend-gtk3, fcitx5-frontend-qt5 | fcitx5-frontend-qt6, fcitx5-config-qt, greetd, cage"
       suggests="gnome-keyring, gnome-remote-desktop, freerdp3-wayland, gamemode, flatpak, fwupd, cups, system-config-printer, fprintd, libpam-fprintd, libpam-u2f, wireguard-tools, ibus, fcitx5-chinese-addons, fcitx5-mozc, fcitx5-anthy, libreoffice-writer | libreoffice"
       if [[ "$BUNDLE_GTK4_LAYER_SHELL" == "1" ]]; then
         layer_note="Ships bundled libgtk4-layer-shell."
@@ -148,15 +149,17 @@ Breaks: metis (<< 1)
 Replaces: metis (<< 1)
 Description: Metis Wayland desktop environment
  Metis is a Wayland desktop environment built in Rust: a Smithay compositor,
- GTK4 edge bar (shell), Settings app, and xdg-desktop-portal backend.
+ GTK4 edge bar (shell), Settings app, xdg-desktop-portal backend, and the
+ metis-greeter login screen. Packages never switch the display manager.
  .
  After installing, log out and pick "Metis" from your display manager's
  session menu (GDM, SDDM, and other Wayland-capable greeters).
  .
- ${layer_note} NetworkManager is a Depends (bar/Settings Wi-Fi, Ethernet,
- VPN). UPower, BlueZ, PackageKit, PipeWire session audio, OpenVPN, and
- Fcitx5 (IME) and poppler-utils (File search PDF index via pdftotext and
- preview via pdftoppm) are Recommends. LibreOffice (Office text preview) and
+ ${layer_note} NetworkManager and WebKitGTK 6 are Depends (bar/Settings
+ Wi-Fi, Ethernet, VPN; metis-greeter sign-in page). UPower, BlueZ,
+ PackageKit, PipeWire session audio, OpenVPN, Fcitx5 (IME), poppler-utils
+ (File search PDF index via pdftotext and preview via pdftoppm), greetd and
+ cage (Metis login screen hosts) are Recommends. LibreOffice (Office text preview) and
  language engines / IBus / Flatpak / fwupd / GRD / biometrics stay Suggests.
  .
  Named metis-desktop (not metis) to avoid colliding with Ubuntu universe's

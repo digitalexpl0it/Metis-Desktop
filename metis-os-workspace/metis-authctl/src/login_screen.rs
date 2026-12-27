@@ -350,16 +350,127 @@ fn toml_path(path: &Path) -> Result<&str, AuthctlError> {
         .ok_or_else(|| AuthctlError::Invalid(format!("unusable path {}", path.display())))
 }
 
-/// Cursor and log wrapper around cage. greetd starts the greeter with a
-/// minimal environment, and cage 0.2.1 writes coloured logs to the VT.
+/// Cursor, keyboard and log wrapper around cage. greetd starts the greeter
+/// with a minimal environment, and cage 0.2.1 writes coloured logs to the VT.
 pub fn command_is_current(cmd: &str) -> bool {
     let logs =
         metis_config::find_system_binary("systemd-cat").is_none() || cmd.contains("systemd-cat");
-    cmd.contains("metis-greeter")
-        && cmd.contains("XCURSOR_THEME=Adwaita")
-        && cmd.contains("XCURSOR_SIZE=24")
-        && cmd.contains("WLR_NO_HARDWARE_CURSORS=1")
-        && logs
+    let env = metis_config::find_system_binary("env").is_none()
+        || (cmd.contains("XCURSOR_THEME=Adwaita")
+            && cmd.contains("XCURSOR_SIZE=24")
+            && cmd.contains("WLR_NO_HARDWARE_CURSORS=1")
+            && cmd.contains("XKB_DEFAULT_LAYOUT="));
+    cmd.contains("metis-greeter") && env && logs
+}
+
+/// Keyboard settings cage reads at start (`XKB_DEFAULT_*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct XkbDefaults {
+    model: String,
+    layout: String,
+    variant: String,
+    options: String,
+}
+
+impl Default for XkbDefaults {
+    fn default() -> Self {
+        Self {
+            model: "pc105".into(),
+            layout: "us".into(),
+            variant: String::new(),
+            options: String::new(),
+        }
+    }
+}
+
+fn xkb_token_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ',' | ':' | '+'))
+}
+
+fn unquote_keyboard_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    raw.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(raw)
+}
+
+/// Parse Debian / Ubuntu `/etc/default/keyboard` (`XKBLAYOUT=…`).
+fn parse_default_keyboard(text: &str) -> XkbDefaults {
+    let mut xkb = XkbDefaults::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = unquote_keyboard_value(value);
+        match key.trim() {
+            "XKBMODEL" if xkb_token_ok(value) => xkb.model = value.to_string(),
+            "XKBLAYOUT" if xkb_token_ok(value) => xkb.layout = value.to_string(),
+            "XKBVARIANT" if value.is_empty() || xkb_token_ok(value) => {
+                xkb.variant = value.to_string();
+            }
+            "XKBOPTIONS" if value.is_empty() || xkb_token_ok(value) => {
+                xkb.options = value.to_string();
+            }
+            _ => {}
+        }
+    }
+    xkb
+}
+
+/// Parse an Xorg keyboard snippet (`Option "XkbLayout" "de"`).
+fn parse_xorg_keyboard(text: &str) -> XkbDefaults {
+    let mut xkb = XkbDefaults::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("Option") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let Some((key, value)) = rest.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let key = unquote_keyboard_value(key);
+        let value = unquote_keyboard_value(value);
+        match key {
+            "XkbModel" if xkb_token_ok(value) => xkb.model = value.to_string(),
+            "XkbLayout" if xkb_token_ok(value) => xkb.layout = value.to_string(),
+            "XkbVariant" if value.is_empty() || xkb_token_ok(value) => {
+                xkb.variant = value.to_string();
+            }
+            "XkbOptions" if value.is_empty() || xkb_token_ok(value) => {
+                xkb.options = value.to_string();
+            }
+            _ => {}
+        }
+    }
+    xkb
+}
+
+fn system_xkb() -> XkbDefaults {
+    if let Ok(text) = fs::read_to_string("/etc/default/keyboard") {
+        return parse_default_keyboard(&text);
+    }
+    for path in [
+        "/etc/X11/xorg.conf.d/00-keyboard.conf",
+        "/usr/share/X11/xorg.conf.d/00-keyboard.conf",
+    ] {
+        if let Ok(text) = fs::read_to_string(path) {
+            return parse_xorg_keyboard(&text);
+        }
+    }
+    XkbDefaults::default()
 }
 
 fn greetd_command(cage: &str, greeter: &str) -> Result<String, AuthctlError> {
@@ -370,10 +481,19 @@ fn greetd_command(cage: &str, greeter: &str) -> Result<String, AuthctlError> {
         parts.push("metis-greeter".into());
     }
     if let Some(env) = metis_config::find_system_binary("env") {
+        let xkb = system_xkb();
         parts.push(toml_path(&env)?.to_string());
         parts.push("XCURSOR_THEME=Adwaita".into());
         parts.push("XCURSOR_SIZE=24".into());
         parts.push("WLR_NO_HARDWARE_CURSORS=1".into());
+        parts.push(format!("XKB_DEFAULT_MODEL={}", xkb.model));
+        parts.push(format!("XKB_DEFAULT_LAYOUT={}", xkb.layout));
+        if !xkb.variant.is_empty() {
+            parts.push(format!("XKB_DEFAULT_VARIANT={}", xkb.variant));
+        }
+        if !xkb.options.is_empty() {
+            parts.push(format!("XKB_DEFAULT_OPTIONS={}", xkb.options));
+        }
     }
     parts.push(cage.to_string());
     parts.push("-s".into());
@@ -903,6 +1023,7 @@ mod tests {
         assert!(ok.contains("XCURSOR_THEME=Adwaita"));
         assert!(ok.contains("XCURSOR_SIZE=24"));
         assert!(ok.contains("WLR_NO_HARDWARE_CURSORS=1"));
+        assert!(ok.contains("XKB_DEFAULT_LAYOUT="));
         assert!(command_is_current(
             ok.lines()
                 .find_map(|line| line.strip_prefix("command = \""))
@@ -917,5 +1038,26 @@ mod tests {
                 .unwrap()
                 .contains("vt = 1")
         );
+    }
+
+    #[test]
+    fn default_keyboard_file_sets_layout_and_rejects_shell_tokens() {
+        let parsed = parse_default_keyboard(
+            "XKBMODEL=\"pc105\"\nXKBLAYOUT=\"de\"\nXKBVARIANT=\"nodeadkeys\"\nXKBOPTIONS=\"ctrl:nocaps\"\n",
+        );
+        assert_eq!(parsed.layout, "de");
+        assert_eq!(parsed.variant, "nodeadkeys");
+        assert_eq!(parsed.options, "ctrl:nocaps");
+        let rejected = parse_default_keyboard("XKBLAYOUT=\"us;reboot\"\nXKBMODEL=\"pc105\"\n");
+        assert_eq!(rejected.layout, "us");
+        assert!(!command_is_current(
+            "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 cage -s -- metis-greeter"
+        ));
+        let xorg = parse_xorg_keyboard(
+            "Option \"XkbLayout\" \"fr\"\nOption \"XkbVariant\" \"oss\"\nOption \"XkbOptions\" \"compose:ralt\"\n",
+        );
+        assert_eq!(xorg.layout, "fr");
+        assert_eq!(xorg.variant, "oss");
+        assert_eq!(xorg.options, "compose:ralt");
     }
 }

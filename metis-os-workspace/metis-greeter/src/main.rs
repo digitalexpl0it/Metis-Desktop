@@ -10,6 +10,7 @@
 mod auth;
 mod backend;
 mod config;
+mod sessions;
 mod status;
 mod theme;
 mod ui;
@@ -26,6 +27,8 @@ const DEFAULT_SESSION: &str = "metis-session";
 pub struct Options {
     pub demo: bool,
     pub session_cmd: Vec<String>,
+    /// `--session` pinned the command, so the session picker stays hidden.
+    pub session_locked: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,8 +41,9 @@ const USAGE: &str = "\
 Usage: metis-greeter [--demo] [--session <command>]
 
   --demo               Run without greetd (password: demo); exits on success.
-  --session <command>  Session to start after login (default: metis-session,
-                       or default_session in /etc/metis/greeter.json).
+  --session <command>  Session to start after login (default: the session
+                       chosen on the login screen, metis-session, or
+                       default_session in /etc/metis/greeter.json).
   -h, --help           Show this help.";
 
 fn parse_args(
@@ -59,6 +63,7 @@ fn parse_args(
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let session_locked = session.is_some();
     let session = session
         .or_else(|| config.default_session.clone())
         .unwrap_or_else(|| DEFAULT_SESSION.to_string());
@@ -66,7 +71,11 @@ fn parse_args(
     if session_cmd.is_empty() {
         return Err("session command is empty".into());
     }
-    Ok(Cli::Run(Options { demo, session_cmd }))
+    Ok(Cli::Run(Options {
+        demo,
+        session_cmd,
+        session_locked,
+    }))
 }
 
 fn main() -> ExitCode {
@@ -127,6 +136,7 @@ mod tests {
             Cli::Run(Options {
                 demo: false,
                 session_cmd: vec!["metis-session".into()],
+                session_locked: false,
             })
         );
     }
@@ -143,10 +153,14 @@ mod tests {
             Cli::Run(Options {
                 demo: true,
                 session_cmd: vec!["foo".into(), "--bar".into()],
+                session_locked: true,
             })
         );
         let cli = parse_args(args(&[]), &config).unwrap();
-        assert!(matches!(cli, Cli::Run(o) if o.session_cmd == vec!["sway".to_string()]));
+        assert!(matches!(
+            cli,
+            Cli::Run(o) if o.session_cmd == vec!["sway".to_string()] && !o.session_locked
+        ));
     }
 
     #[test]

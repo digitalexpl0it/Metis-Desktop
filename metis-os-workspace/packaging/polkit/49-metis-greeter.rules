@@ -1,15 +1,30 @@
-// Allow the greetd login-screen user to join Wi-Fi / Ethernet and keep
-// NetworkManager system connections, matching GDM's gdm rule. Bluetooth
-// power uses BlueZ D-Bus / bluetoothctl and does not need this rule.
+// Allow the greetd login-screen user to join Wi-Fi / Ethernet, save
+// NetworkManager system connections, and use the login-screen power
+// buttons. Bluetooth power uses BlueZ D-Bus / bluetoothctl and does not
+// need this rule.
+//
+// logind grants reboot / power-off / suspend to an active local session.
+// A greeter session is not always treated as active, so those actions
+// (and the wall message they imply) are allowed for a local greeter user.
 polkit.addRule(function(action, subject) {
     if (subject.user != "_greetd" && subject.user != "greeter")
         return undefined;
-    if (!subject.local || !subject.active)
+    if (!subject.local)
         return undefined;
-    if (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
-        action.id == "org.freedesktop.NetworkManager.network-control" ||
-        action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
-        action.id == "org.freedesktop.NetworkManager.enable-disable-wifi") {
+    if (subject.active &&
+        (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+         action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+         action.id == "org.freedesktop.NetworkManager.enable-disable-wifi")) {
+        return polkit.Result.YES;
+    }
+    if (action.id == "org.freedesktop.login1.reboot" ||
+        action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.power-off" ||
+        action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.suspend" ||
+        action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.set-wall-message") {
         return polkit.Result.YES;
     }
     return undefined;

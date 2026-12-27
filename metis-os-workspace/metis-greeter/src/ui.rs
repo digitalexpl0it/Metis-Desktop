@@ -1,5 +1,5 @@
-//! Login screen: wallpaper, clock, login card, device-code panel, power
-//! buttons.
+//! Login screen: wallpaper, clock, login card, session picker, device-code
+//! panel, power buttons.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -20,6 +20,7 @@ use crate::auth::{
 };
 use crate::backend::DEMO_IDP;
 use crate::config::GreeterConfig;
+use crate::sessions::{self, SessionMenu};
 use crate::users::{self, LocalUser};
 use crate::webview::{ApprovalView, NavigationPolicy, WebEvent};
 use metis_protocol::auth_prompt::AuthAnswer;
@@ -305,9 +306,17 @@ impl Countdown {
 struct Greeter {
     avatar: gtk::Picture,
     user_dropdown: gtk::DropDown,
+    session_row: gtk::Box,
+    session_dropdown: gtk::DropDown,
+    sessions: RefCell<SessionMenu>,
+    /// Last organisation-account choice, restored when Metis is selected again.
+    idp_preferred: Cell<bool>,
+    /// Ignore method-toggle handlers while the session picker rewrites them.
+    updating_methods: Cell<bool>,
     other_entry: gtk::Entry,
     method_row: gtk::Box,
     local_toggle: gtk::ToggleButton,
+    idp_toggle: gtk::ToggleButton,
     prompt_label: gtk::Label,
     password: gtk::PasswordEntry,
     visible_answer: gtk::Entry,
@@ -344,13 +353,33 @@ pub fn run(
     config: &GreeterConfig,
     main_loop: glib::MainLoop,
 ) -> Result<(), String> {
+    let menu = sessions::load_menu(
+        &options.session_cmd,
+        config.default_session.as_deref(),
+        options.session_locked,
+    );
+    let (session_cmd, session_env) = menu
+        .selected_session()
+        .map(|session| (session.cmd.clone(), session.env()))
+        .unwrap_or_else(|| {
+            (
+                options.session_cmd.clone(),
+                vec![
+                    "XDG_SESSION_TYPE=wayland".into(),
+                    "XDG_SESSION_DESKTOP=metis".into(),
+                ],
+            )
+        });
+    tracing::info!(
+        sessions = menu.sessions.len(),
+        selected = menu.selected_session().map(|session| session.key()),
+        picker = menu.show_picker(),
+        "login sessions"
+    );
     let (commands, events) = auth::spawn(WorkerConfig {
         demo: options.demo,
-        session_cmd: options.session_cmd.clone(),
-        session_env: vec![
-            "XDG_SESSION_TYPE=wayland".into(),
-            "XDG_SESSION_DESKTOP=metis".into(),
-        ],
+        session_cmd,
+        session_env,
     })
     .map_err(|e| format!("cannot start auth worker: {e}"))?;
 
@@ -383,6 +412,7 @@ pub fn run(
         commands,
         main_loop.clone(),
         options.demo,
+        menu,
     ));
     *greeter.this.borrow_mut() = Rc::downgrade(&greeter);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -785,11 +815,28 @@ fn build_card(
     commands: WorkerHandle,
     main_loop: glib::MainLoop,
     demo: bool,
+    sessions: SessionMenu,
 ) -> Greeter {
     let mut labels: Vec<String> = users.iter().map(|u| u.display_name.clone()).collect();
     labels.push(tr("Other user…"));
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     let user_dropdown = gtk::DropDown::from_strings(&label_refs);
+    let session_labels: Vec<String> = sessions
+        .sessions
+        .iter()
+        .map(crate::sessions::Session::label)
+        .collect();
+    let session_refs: Vec<&str> = session_labels.iter().map(String::as_str).collect();
+    let session_dropdown = gtk::DropDown::from_strings(&session_refs);
+    session_dropdown.set_selected(sessions.selected as u32);
+    session_dropdown.update_property(&[gtk::accessible::Property::Label(&tr("Session"))]);
+    let session_caption = gtk::Label::new(Some(&tr("Session")));
+    session_caption.add_css_class("metis-greeter-muted");
+    session_caption.set_xalign(0.0);
+    let session_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    session_row.append(&session_caption);
+    session_row.append(&session_dropdown);
+    session_row.set_visible(sessions.show_picker());
 
     let avatar = gtk::Picture::new();
     avatar.set_content_fit(gtk::ContentFit::Cover);
@@ -827,6 +874,8 @@ fn build_card(
     method_row.append(&idp_toggle);
     method_row.set_visible(matches!(sign_in_mode.mode, AuthMode::LocalIdp(_)));
     method_row.update_property(&[gtk::accessible::Property::Label(&tr("Sign-in method"))]);
+    let idp_preferred = Cell::new(sign_in_mode.default_method != LOCAL_METHOD);
+    let updating_methods = Cell::new(false);
 
     let prompt_label = gtk::Label::new(None);
     prompt_label.add_css_class("metis-greeter-prompt");
@@ -866,9 +915,15 @@ fn build_card(
     let greeter = Greeter {
         avatar,
         user_dropdown,
+        session_row,
+        session_dropdown,
+        sessions: RefCell::new(sessions),
+        idp_preferred,
+        updating_methods,
         other_entry,
         method_row,
         local_toggle,
+        idp_toggle,
         prompt_label,
         password,
         visible_answer,
@@ -946,6 +1001,28 @@ fn card_box(g: &Rc<Greeter>, config: &GreeterConfig) -> gtk::Box {
 
     card.append(&g.user_dropdown);
     card.append(&g.other_entry);
+    card.append(&g.session_row);
+    {
+        let g = g.clone();
+        g.session_dropdown
+            .clone()
+            .connect_selected_notify(move |dropdown| {
+                let index = dropdown.selected() as usize;
+                let mut menu = g.sessions.borrow_mut();
+                if index < menu.sessions.len() {
+                    menu.selected = index;
+                    if let Some(session) = menu.sessions.get(index) {
+                        sessions::remember(session);
+                    }
+                }
+                drop(menu);
+                if g.phase.get() == Phase::Idle {
+                    g.clear_message();
+                    g.reset_to_idle();
+                    g.focus_input();
+                }
+            });
+    }
     card.append(&g.method_row);
     card.append(&g.prompt_label);
     card.append(&g.password);
@@ -1146,7 +1223,13 @@ fn wire_input(g: &Rc<Greeter>, window: &gtk::Window) {
     {
         let g = g.clone();
         g.local_toggle.clone().connect_toggled(move |_| {
+            if g.updating_methods.get() {
+                return;
+            }
             if g.phase.get() == Phase::Idle {
+                if g.enterprise_allowed() {
+                    g.idp_preferred.set(g.idp_toggle.is_active());
+                }
                 g.clear_message();
                 g.reset_to_idle();
                 g.focus_input();
@@ -1318,7 +1401,27 @@ impl Greeter {
         set_greeter_avatar(&self.avatar, path.as_deref());
     }
 
+    fn selected_is_metis(&self) -> bool {
+        self.sessions
+            .borrow()
+            .selected_session()
+            .is_none_or(crate::sessions::Session::is_metis)
+    }
+
+    /// Organisation sign-in is a Metis session feature.
+    fn enterprise_allowed(&self) -> bool {
+        self.selected_is_metis()
+    }
+
+    /// IdP-only machines cannot start another desktop from this login screen.
+    fn enterprise_blocked(&self) -> bool {
+        matches!(self.sign_in_mode.mode, AuthMode::Idp(_)) && !self.enterprise_allowed()
+    }
+
     fn selected_method(&self) -> String {
+        if !self.enterprise_allowed() {
+            return LOCAL_METHOD.into();
+        }
         match &self.sign_in_mode.mode {
             AuthMode::Local => LOCAL_METHOD.into(),
             AuthMode::Idp(name) => name.clone(),
@@ -1333,7 +1436,7 @@ impl Greeter {
     }
 
     fn uses_password(&self) -> bool {
-        self.selected_method() == LOCAL_METHOD
+        !self.enterprise_blocked() && self.selected_method() == LOCAL_METHOD
     }
 
     fn focus_input(&self) {
@@ -1374,6 +1477,13 @@ impl Greeter {
                     self.other_entry.grab_focus();
                     return;
                 }
+                if self.enterprise_blocked() {
+                    self.show_message(
+                        &tr("Organisation sign-in is available when Metis is selected."),
+                        true,
+                    );
+                    return;
+                }
                 let method = self.selected_method();
                 if method == LOCAL_METHOD {
                     let password = Zeroizing::new(self.password.text().to_string());
@@ -1383,9 +1493,12 @@ impl Greeter {
                 self.last_error.borrow_mut().take();
                 self.clear_message();
                 self.set_busy();
+                let (session_cmd, session_env) = self.selected_session();
                 self.send(UiCommand::Login {
                     username,
                     method: self.sign_in_mode.method_answer(&method),
+                    session_cmd,
+                    session_env,
                 });
             }
             Phase::AwaitAnswer { secret } => {
@@ -1497,6 +1610,7 @@ impl Greeter {
                 self.sign_in_label.set_text(&tr("Continue"));
                 self.user_dropdown.set_sensitive(false);
                 self.other_entry.set_sensitive(false);
+                self.session_dropdown.set_sensitive(false);
                 self.method_row.set_sensitive(false);
                 self.password.set_visible(false);
                 self.prompt_label.set_text(&title);
@@ -1871,6 +1985,7 @@ impl Greeter {
         self.sign_in_label.set_text(&tr("Continue"));
         self.user_dropdown.set_sensitive(false);
         self.other_entry.set_sensitive(false);
+        self.session_dropdown.set_sensitive(false);
         self.method_row.set_sensitive(false);
         self.prompt_label.set_text(text);
         self.prompt_label.set_visible(!text.is_empty());
@@ -1892,25 +2007,79 @@ impl Greeter {
         self.visible_answer.set_sensitive(sensitive);
         self.user_dropdown.set_sensitive(sensitive);
         self.other_entry.set_sensitive(sensitive);
+        self.session_dropdown.set_sensitive(sensitive);
         self.method_row.set_sensitive(sensitive);
+        if sensitive && self.enterprise_blocked() {
+            self.sign_in.set_sensitive(false);
+        }
+    }
+
+    fn selected_session(&self) -> (Vec<String>, Vec<String>) {
+        let menu = self.sessions.borrow();
+        if let Some(session) = menu.selected_session() {
+            sessions::remember(session);
+            (session.cmd.clone(), session.env())
+        } else {
+            (
+                vec!["metis-session".into()],
+                vec![
+                    "XDG_SESSION_TYPE=wayland".into(),
+                    "XDG_SESSION_DESKTOP=metis".into(),
+                ],
+            )
+        }
     }
 
     fn reset_to_idle(&self) {
         self.phase.set(Phase::Idle);
+        self.sync_enterprise_for_session();
         self.set_inputs_sensitive(true);
         self.spinner.stop();
         self.spinner.set_visible(false);
         let password = self.uses_password();
-        self.sign_in_label.set_text(&if password {
-            tr("Sign in")
-        } else {
-            tr("Sign in with %1").replace("%1", &self.sign_in_mode.idp_label)
-        });
+        self.sign_in_label
+            .set_text(&if self.enterprise_blocked() || password {
+                tr("Sign in")
+            } else {
+                tr("Sign in with %1").replace("%1", &self.sign_in_mode.idp_label)
+            });
         self.prompt_label.set_visible(false);
         self.password.set_visible(password);
         self.password.set_text("");
         self.visible_answer.set_visible(false);
         self.visible_answer.set_text("");
+        if self.enterprise_blocked() {
+            self.show_message(
+                &tr("Organisation sign-in is available when Metis is selected."),
+                false,
+            );
+        }
+    }
+
+    fn sync_enterprise_for_session(&self) {
+        self.updating_methods.set(true);
+        let metis = self.enterprise_allowed();
+        match &self.sign_in_mode.mode {
+            AuthMode::Local => self.method_row.set_visible(false),
+            AuthMode::LocalIdp(_) => {
+                if metis {
+                    self.method_row.set_visible(true);
+                    if self.idp_preferred.get() {
+                        self.idp_toggle.set_active(true);
+                    } else {
+                        self.local_toggle.set_active(true);
+                    }
+                } else {
+                    if self.method_row.is_visible() {
+                        self.idp_preferred.set(self.idp_toggle.is_active());
+                    }
+                    self.local_toggle.set_active(true);
+                    self.method_row.set_visible(false);
+                }
+            }
+            AuthMode::Idp(_) => self.method_row.set_visible(false),
+        }
+        self.updating_methods.set(false);
     }
 
     fn show_message(&self, text: &str, error: bool) {

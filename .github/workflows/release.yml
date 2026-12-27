@@ -73,10 +73,12 @@ jobs:
             libswscale-dev libswresample-dev \
             libva-dev \
             freerdp3-dev libwinpr3-dev \
+            libwebkitgtk-6.0-dev \
             dpkg-dev fakeroot \
             gettext
           pkg-config --atleast-version=4.22 gtk4
           pkg-config --atleast-version=1.3 gtk4-layer-shell-0
+          pkg-config --atleast-version=2.40 webkitgtk-6.0
           echo "GTK $(pkg-config --modversion gtk4), layer-shell $(pkg-config --modversion gtk4-layer-shell-0)"
 
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -105,6 +107,8 @@ jobs:
           ls -lh dist/*.deb
           test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/share/metis/locale/.*/metis\.mo$')" -ge 2
           test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/share/metis/locale/.*/metis\.ftl$')" -ge 2
+          test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/bin/metis-greeter$')" -eq 1
+          test "$(dpkg-deb -c dist/*.deb | grep -c 'usr/share/metis/greetd/config.toml.example$')" -eq 1
 
       - uses: actions/upload-artifact@v4
         with:
@@ -148,9 +152,11 @@ jobs:
         run: |
           pacman -U --noconfirm dist/metis-desktop-*.pkg.tar.zst
           test -x /usr/bin/metis-compositor
+          test -x /usr/bin/metis-greeter
           test -x /usr/libexec/metis-polkit-agent
           grep -q system-auth /etc/pam.d/metis
           test -f /usr/lib/security/pam_metis.so
+          test -f /usr/share/metis/greetd/config.toml.example
 
       - uses: actions/upload-artifact@v4
         with:

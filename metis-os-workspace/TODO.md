@@ -3077,8 +3077,15 @@ Opened **2026-12-23**. Full design: ADR
       or gradient via `metis-authctl greeter-background`. Picture copies live
       in `/var/lib/metis/greeter`; `/var/lib/metis` is traversable (`0755`) so
       the greeter user can open them, while `auth/` stays `0700`.
-      Still to do: keyboard
-      layout, locale picker, reduced motion, screen reader pass, packaging._
+      `login-screen setup` copies the system keyboard layout into cage's
+      `XKB_DEFAULT_*` environment. Packages ship a polkit rule so Suspend /
+      Restart / Power off work for the greetd user.
+      A **Session** list starts another installed desktop (Wayland or Xorg)
+      when more than one session is present, and remembers the last choice.
+      Organisation sign-in stays on the Metis session; other desktops use
+      the local password.
+      Still to do: a layout picker on the login screen, locale picker,
+      reduced motion, screen reader pass._
 - [ ] **Greeter host** — `cage` behind a flag first; then
       `metis-compositor --greeter` (wallpaper, one surface, no bar/IPC/RUDP).
       _`cage` config example: `assets/greetd/config.toml.example`; VM steps in
@@ -3088,16 +3095,18 @@ Opened **2026-12-23**. Full design: ADR
       with the connected SSID labeled, Bluetooth menu with restart /
       reconnect, and polkit rule `49-metis-greeter.rules`. Still to do:
       hide IdP methods when offline with no cached login._
-- [ ] **Packaging** — separate `metis-greeter` package (deb/Arch/Nix):
-      `/etc/greetd/config.toml` example, `/etc/pam.d/metis-greeter`
-      (`stage-fhs.sh` `PAM_FLAVOR`), `greeter` user + polkit power rule;
+- [x] **Packaging** — `metis-greeter` ships in `metis-desktop` (deb/Arch/Nix):
+      `/usr/bin/metis-greeter`, WebKitGTK 6, `/usr/share/metis/greetd/config.toml.example`,
+      `/etc/pam.d/metis-greeter` (`stage-fhs.sh` `PAM_FLAVOR`);
       never auto-disable GDM/SDDM; `check-arch-pkgbuilds.sh`.
-      _Landed: `/etc/pam.d/metis-greeter` (local passwords, rendered by
-      `metis-authctl render-stack` for debian / arch, a conffile / `backup=`),
-      NixOS `security.pam.services.metis-greeter` from
-      `programs.metis.greeter.signIn.{mode,idp}`, greetd example with
-      `service = "metis-greeter"`. Still to do: separate package, `greeter`
-      user + power rule._
+      _Landed 2026-12-26: packages build and install the greeter. Ubuntu
+      Recommends `greetd`/`cage`; Arch lists them as optdepends. Settings still
+      installs those hosts when missing. `/etc/pam.d/metis-greeter` (local
+      passwords, rendered by `metis-authctl render-stack` for debian / arch, a
+      conffile / `backup=`), NixOS `security.pam.services.metis-greeter` from
+      `programs.metis.greeter.signIn.{mode,idp}`. greetd's own package provides
+      the `_greetd` / `greeter` account. `49-metis-greeter.rules` allows
+      Suspend / Restart / Power off for that local user._
 
 ### G3. `pam_metis` core (Rust port)
 
@@ -3189,8 +3198,10 @@ Opened **2026-12-23**. Full design: ADR
       check before any network call, last-used per user.
       _Landed: icon buttons (key / IdP `icon`) on the login card when the mode is
       local + IdP, preselecting `default_method`; the choice answers
-      `select_method` directly. Still to do: last-used per user (the greeter
-      cannot write `/etc`), `allowed_domains` hint on the username._
+      `select_method` directly. Those organisation options are shown for a
+      Metis session; another desktop uses the local password. Still to do:
+      last-used per user (the greeter cannot write `/etc`), `allowed_domains`
+      hint on the username._
 - [ ] **Slide-out IdP panel** — `Revealer` + web view at
       `verification_uri_complete`, QR, user code, countdown, cancel, errors
       (denied / expired / wrong account / offline) + **Use local sign-in**.
