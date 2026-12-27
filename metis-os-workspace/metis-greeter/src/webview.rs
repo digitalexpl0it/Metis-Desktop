@@ -181,6 +181,12 @@ impl NavigationPolicy {
     }
 
     pub fn is_redirect(&self, uri: &str) -> bool {
+        if uri
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
+            return false;
+        }
         self.redirect_uri.as_deref().is_some_and(|redirect| {
             uri == redirect
                 || uri.starts_with(&format!("{redirect}?"))
@@ -561,6 +567,10 @@ mod tests {
         let with_redirect = policy.with_redirect("com.metis.greeter:/callback");
         assert!(with_redirect.allows("com.metis.greeter:/callback?code=a&state=b"));
         assert!(with_redirect.is_redirect("com.metis.greeter:/callback?code=a&state=b"));
+        assert!(!with_redirect.is_redirect("com.metis.greeter:/callback.evil?code=a"));
+        assert!(!with_redirect.is_redirect("com.metis.greeter:/callback/../x"));
+        assert!(!with_redirect.allows("com.metis.greeter:/callback.evil"));
+        assert!(!with_redirect.is_redirect("com.metis.greeter:/callback?code=a state=b"));
     }
 
     #[test]

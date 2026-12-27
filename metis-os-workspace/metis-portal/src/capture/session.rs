@@ -459,40 +459,6 @@ fn prefer_shm_format_local(current: Format, offered: Format) -> Format {
     prefer_shm_format(current, offered)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn buffer_constraints_reject_zero_size() {
-        assert!(validate_buffer_constraints(1920, 1080).is_ok());
-        assert_eq!(
-            validate_buffer_constraints(0, 1080).unwrap_err(),
-            "invalid capture buffer size from compositor"
-        );
-        assert!(validate_buffer_constraints(1920, 0).is_err());
-    }
-
-    #[test]
-    fn effective_stride_defaults_to_rgba_pitch() {
-        assert_eq!(effective_stride(100, 0), 400);
-        assert_eq!(effective_stride(100, 512), 512);
-    }
-
-    #[test]
-    fn select_output_prefers_connector_match_then_index() {
-        let outputs = vec![
-            ("eDP-1".into(), "Built-in".into()),
-            ("HDMI-A-1".into(), "External HDMI".into()),
-        ];
-        assert_eq!(select_output_index(&outputs, Some("hdmi-a-1"), 0), Some(1));
-        assert_eq!(select_output_index(&outputs, Some("External"), 0), Some(1));
-        assert_eq!(select_output_index(&outputs, None, 1), Some(1));
-        assert_eq!(select_output_index(&outputs, None, 99), Some(0));
-        assert_eq!(select_output_index(&[], None, 0), None);
-    }
-}
-
 impl Dispatch<WlRegistry, GlobalListContents> for AppState {
     fn event(
         _state: &mut Self,
@@ -641,5 +607,39 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for AppState {
             }
             state.on_frame_ready();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_constraints_reject_zero_size() {
+        assert!(validate_buffer_constraints(1920, 1080).is_ok());
+        assert_eq!(
+            validate_buffer_constraints(0, 1080).unwrap_err(),
+            "invalid capture buffer size from compositor"
+        );
+        assert!(validate_buffer_constraints(1920, 0).is_err());
+    }
+
+    #[test]
+    fn effective_stride_defaults_to_rgba_pitch() {
+        assert_eq!(effective_stride(100, 0), 400);
+        assert_eq!(effective_stride(100, 512), 512);
+    }
+
+    #[test]
+    fn select_output_prefers_connector_match_then_index() {
+        let outputs = vec![
+            ("eDP-1".into(), "Built-in".into()),
+            ("HDMI-A-1".into(), "External HDMI".into()),
+        ];
+        assert_eq!(select_output_index(&outputs, Some("hdmi-a-1"), 0), Some(1));
+        assert_eq!(select_output_index(&outputs, Some("External"), 0), Some(1));
+        assert_eq!(select_output_index(&outputs, None, 1), Some(1));
+        assert_eq!(select_output_index(&outputs, None, 99), Some(0));
+        assert_eq!(select_output_index(&[], None, 0), None);
     }
 }

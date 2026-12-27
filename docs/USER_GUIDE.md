@@ -1206,16 +1206,16 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   **Install greetd and cage…** (apt / pacman, administrator password) and
   **Set up…** (writes `/etc/greetd/config.toml` with a backup and points greetd
   at the Metis sign-in settings), and **Preview** opens the login screen in
-  demo mode. After a Metis update, **Set up…** appears again if greetd is still
-  using an older login command. Setup also copies this computer's keyboard
+  demo mode. Setup also copies this computer's keyboard
   layout into the login command so typing at the greeter matches the desktop.
+  A package update, or `run-metis.sh --install-session`, refreshes that
+  command and the managed sign-in stack on a machine that already uses the
+  Metis login screen. **Set up…** is for the first setup.
   The switch turns it on (the current login screen, e.g. GDM or
   SDDM, is remembered and disabled for the next boot) and off (that login
   screen comes back). Nothing changes until you restart; **Restart now**
   appears when a switch is pending. Packages install `/usr/bin/metis-greeter`.
-  After a from-source update, reinstall the session
-  (`run-metis.sh --install-session`) so `/usr/local/bin/metis-greeter`
-  is the new binary before you turn the login screen on. If the new login
+  If the new login
   screen does not come up, press Ctrl+Alt+F3, sign in on the text console and
   run `sudo metis-authctl login-screen off`, then reboot. Once the Metis login
   screen is set up, a banner says whether it follows these settings. The

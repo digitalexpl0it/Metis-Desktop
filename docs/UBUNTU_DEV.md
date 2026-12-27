@@ -178,9 +178,9 @@ the standard D-Bus API — not a Metis-private store. Decision:
 or pass-secret-service already owns the bus, Metis leaves it alone. If
 gnome-keyring owns the bus, Metis imports unlocked items and replaces it.
 The login screen (`session pam_metis`) writes a ticket so the vault unlocks
-after password or Okta with no extra password prompt. Re-apply sign-in after
-updating so the stack includes `session pam_metis`, and reinstall the session
-so `metis-secrets-login` is on PATH.
+after password or Okta with no extra password prompt. After a from-source
+update, `run-metis.sh --install-session` installs `metis-secrets-login` and
+refreshes a managed greetd / PAM setup. Sign out and back in afterwards.
 
 Vault files live under `~/.local/share/metis/secrets/`: `vault.login.bin`
 (session items) plus the older `vault.bin` / `vault.wrap` password wrap.

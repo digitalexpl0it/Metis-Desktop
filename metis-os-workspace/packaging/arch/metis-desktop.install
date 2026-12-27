@@ -1,0 +1,16 @@
+# Refresh greetd and the managed PAM stack after install or upgrade.
+# Never switches the display manager.
+
+_metis_refresh() {
+  if [[ -x /usr/bin/metis-authctl ]]; then
+    /usr/bin/metis-authctl upgrade || echo "metis-desktop: login-screen refresh skipped" >&2
+  fi
+}
+
+post_install() {
+  _metis_refresh
+}
+
+post_upgrade() {
+  _metis_refresh
+}

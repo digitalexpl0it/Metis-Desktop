@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(id.sub, "00u1");
         assert_eq!(id.display_name(), "jane@example.com");
         assert_eq!(id.claim_str("email"), Some("jane@example.com"));
-        assert!(id.amr.contains(&"mfa".to_string()));
+        assert!(id.amr.iter().any(|method| method == "mfa"));
     }
 
     #[test]

@@ -223,11 +223,9 @@ broken greeter means no graphical login.
    you retry. After password or Okta
    sign-in, Metis unlocks its keyring with no extra password prompt and
    Chrome can read saved site logins that were imported from a previous
-   GNOME keyring. After updating Metis, re-apply sign-in (`sudo
-   metis-authctl set-mode local-idp --idp okta`, or Apply in Settings) and
-   reinstall the session so `/etc/pam.d/metis-greeter`, `pam_metis.so`, and
-   `metis-secrets-login` pick this up. Sign out and back in after the
-   install.
+   GNOME keyring. A package update refreshes `/etc/pam.d/metis-greeter` when
+   that stack is still managed by `metis-authctl`. Sign out and back in after
+   the install.
 
 **Logs:** `journalctl -b -u greetd` (greetd) and `journalctl -b -t metis-greeter`
 (cage and the greeter). `login-screen setup` starts the greeter through
@@ -246,9 +244,8 @@ above the hostname (`~/.face`, `~/.face.icon`, or
 readable by the greeter). The greetd command still
 sets `XCURSOR_SIZE=24` and a software cursor, and copies the system keyboard
 layout into `XKB_DEFAULT_*` so cage types the same layout as the desktop.
-After updating Metis, run **Set up…** again (or `sudo metis-authctl
-login-screen setup`) so greetd picks up the new command, and reinstall
-`metis-greeter`.
+A package update refreshes the greetd command on a machine that already
+starts `metis-greeter`. Sign out so the next login uses the new greeter.
 
 **Rollback:** switch to a TTY (Ctrl+Alt+F3), log in, then
 `sudo metis-authctl login-screen off && sudo reboot` (if you switched with

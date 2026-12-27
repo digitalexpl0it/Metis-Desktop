@@ -142,18 +142,21 @@ GPU encode for Metis Remote: install `intel-media-driver` (Intel),
 The two PKGBUILDs are standalone files (AUR requirement); CI runs
 [`scripts/check-arch-pkgbuilds.sh`](../metis-os-workspace/scripts/check-arch-pkgbuilds.sh)
 so their `depends` / `optdepends` / `makedepends` / binary lists cannot drift.
+Each package ships a `.install` script that runs `metis-authctl upgrade`
+after install or upgrade.
 
 ### Publishing to the AUR (maintainer)
 
 ```bash
 git clone ssh://aur@aur.archlinux.org/metis-desktop.git aur-metis-desktop
-cp metis-os-workspace/packaging/arch/PKGBUILD aur-metis-desktop/
+cp metis-os-workspace/packaging/arch/PKGBUILD \
+  metis-os-workspace/packaging/arch/metis-desktop.install aur-metis-desktop/
 cd aur-metis-desktop
 updpkgsums                      # replace sha256sums=('SKIP') with the tag tarball hash
 makepkg --printsrcinfo > .SRCINFO
 makepkg -s                      # sanity build
 namcap PKGBUILD *.pkg.tar.zst
-git add PKGBUILD .SRCINFO && git commit -m "Update to VERSION" && git push
+git add PKGBUILD metis-desktop.install .SRCINFO && git commit -m "Update to VERSION" && git push
 ```
 
 Same for `metis-desktop-git` (no `updpkgsums`; `pkgver()` comes from git). Keep
@@ -231,8 +234,11 @@ selects `/etc/pam.d/metis` and `/etc/pam.d/metis-greeter`: `debian` (Ubuntu
 Settings writes later come from one template.
 
 Every file under `/etc` is a conffile in the `.deb` (`DEBIAN/conffiles`) and
-`/etc/pam.d/metis-greeter` is in `backup=` in both PKGBUILDs: once an admin
-switches sign-in mode, upgrades keep their stack.
+`/etc/pam.d/metis-greeter` is in `backup=` in both PKGBUILDs. After install
+or upgrade, the package runs `metis-authctl upgrade`: a managed greeter
+stack is rewritten from the current template (same sign-in mode), and a
+greetd config that already starts `metis-greeter` gets the current command.
+A hand-edited stack is left as-is. The display manager is not switched.
 
 ## GitHub Actions
 
@@ -269,7 +275,7 @@ Nix: [`.github/workflows/nix-flake.yml`](../.github/workflows/nix-flake.yml) —
 | `/etc/pam.d/metis-greeter` | PAM service of the Metis login screen (local passwords as shipped; rewritten by Settings → Sign-in & Identity / `metis-authctl set-mode`, backups in `/var/lib/metis/auth/backups/`). Writes a login ticket so `metis-secretsd` unlocks at sign-in, including after Okta (`session pam_metis`). Conffile / `backup=` |
 | `/etc/metis/greeter.json` | Login-screen session, theme, IdP web view, and background. Written by `metis-authctl greeter-background` / Settings → Background. Picture copies live in `/var/lib/metis/greeter` (`0755` dir, `0644` files). `/var/lib/metis` is `0755` so the greeter can read them; `/var/lib/metis/auth` stays `0700`. |
 | `/usr/share/metis/pam.d/metis-okta` | Example stack for `pam_metis` (`required`, flavour-specific). **Not** copied to `/etc/pam.d`; an administrator opts in (`docs/OKTA_SETUP.md` § 7). Nothing in `/etc/pam.d` references `pam_metis` by default. |
-| `/usr/share/metis/greetd/config.toml.example` | Example greetd config that starts `cage -s -- metis-greeter`. Packages never write `/etc/greetd/config.toml`; Settings → Sign-in & Identity or `metis-authctl login-screen setup` does that when an administrator asks. Setup copies the system keyboard layout (`/etc/default/keyboard`, or Xorg `00-keyboard.conf`) into cage's `XKB_DEFAULT_*` environment. |
+| `/usr/share/metis/greetd/config.toml.example` | Example greetd config that starts `cage -s -- metis-greeter`. First-time setup is Settings → Sign-in & Identity or `metis-authctl login-screen setup`. Packages do not point greetd at Metis on a machine that still uses another greeter. If greetd already starts `metis-greeter`, package install / upgrade runs `metis-authctl upgrade` and refreshes the command, including the system keyboard layout (`/etc/default/keyboard`, or Xorg `00-keyboard.conf`) in cage's `XKB_DEFAULT_*` environment. |
 
 ## Explicit non-goals (for now)
 

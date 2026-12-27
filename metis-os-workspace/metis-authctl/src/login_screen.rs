@@ -8,6 +8,10 @@
 //! - [`setup`]: writes `/etc/greetd/config.toml` for the Metis greeter and the
 //!   `metis-greeter` PAM stack, through the same backup / rollback as every
 //!   other change.
+//! - [`upgrade`]: after a package or from-source install, refresh a greetd
+//!   config that already starts `metis-greeter` and rewrite a managed PAM
+//!   stack so it matches the current templates. Never switches the display
+//!   manager and never replaces a hand-edited stack.
 //! - [`turn_on`] / [`turn_off`]: switch `display-manager.service` between
 //!   greetd and the display manager that was there before (remembered in
 //!   `/var/lib/metis/login-screen.json`).
@@ -23,11 +27,15 @@ use std::process::{Output, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::apply::{self, Applied, ApplyOptions};
+use crate::apply::{self, Applied, ApplyOptions, Plan};
 use crate::greetd::{self, GreetdHookup};
 use crate::model::{AuthChange, Flavor};
 use crate::paths::Paths;
+use crate::render;
 use crate::{AuthMode, AuthctlError};
+
+/// First line of a greetd config written by [`setup`].
+const GREETD_WRITTEN_BY: &str = "# Written by metis-authctl";
 
 pub const GREETD_UNIT: &str = "greetd.service";
 
@@ -186,7 +194,10 @@ pub fn collect(
         cage: paths.binary("cage"),
         greeter: paths.binary("metis-greeter"),
         configured: hookup.runs_metis_greeter && hookup.uses_metis_service(),
-        command_current: hookup.command.as_deref().is_some_and(command_is_current),
+        command_current: hookup
+            .command
+            .as_deref()
+            .is_some_and(|cmd| command_matches(paths, cmd)),
         boot_dm,
         greetd_running: paths.live && systemd.is_active(GREETD_UNIT),
         previous_dm,
@@ -502,6 +513,20 @@ fn greetd_command(cage: &str, greeter: &str) -> Result<String, AuthctlError> {
     Ok(parts.join(" "))
 }
 
+fn command_matches(paths: &Paths, cmd: &str) -> bool {
+    if !command_is_current(cmd) {
+        return false;
+    }
+    let has = |name: &str| {
+        paths
+            .binary(name)
+            .as_deref()
+            .and_then(Path::to_str)
+            .is_some_and(|path| cmd.contains(path))
+    };
+    has("cage") && has("metis-greeter")
+}
+
 /// greetd's config for the Metis greeter hosted by cage.
 pub fn render_config(
     vt: &str,
@@ -601,6 +626,176 @@ pub fn setup(
         0o644,
         existing.as_deref(),
     ));
+    apply::commit(paths, &plan)
+}
+
+fn upgrade_mode(paths: &Paths, warnings: &mut Vec<String>) -> Option<AuthMode> {
+    match metis_config::auth::load(&paths.auth_json) {
+        Ok(Some(file)) => Some(file.mode()),
+        Ok(None) => Some(AuthMode::Local),
+        Err(err) => {
+            warnings.push(format!(
+                "{}: {err}; leaving the PAM stack unchanged",
+                paths.auth_json.display()
+            ));
+            None
+        }
+    }
+}
+
+fn plan_pam_refresh(
+    paths: &Paths,
+    flavor: Flavor,
+    mode: &AuthMode,
+    hookup: &GreetdHookup,
+    opts: ApplyOptions,
+    files: &mut Vec<apply::PlannedFile>,
+    warnings: &mut Vec<String>,
+) -> Result<(), AuthctlError> {
+    if !matches!(flavor, Flavor::Debian | Flavor::Arch) {
+        return Ok(());
+    }
+    apply::check_not_symlink(&paths.pam_stack)?;
+    let existing = apply::read_optional(&paths.pam_stack)?;
+    let needed = hookup.runs_metis_greeter || hookup.uses_metis_service();
+    let Some(text) = existing.as_deref() else {
+        if needed {
+            let stack = render::pam_stack(mode, flavor)?;
+            files.push(apply::planned(&paths.pam_stack, stack, 0o644, None));
+        }
+        return Ok(());
+    };
+    if !render::is_managed(text) {
+        if opts.force {
+            warnings.push(format!(
+                "replacing the hand-edited {} (kept in the backup)",
+                paths.pam_stack.display()
+            ));
+        } else {
+            warnings.push(format!(
+                "{} was edited by hand; left unchanged",
+                paths.pam_stack.display()
+            ));
+            return Ok(());
+        }
+    }
+    let stack = render::pam_stack(mode, flavor)?;
+    files.push(apply::planned(
+        &paths.pam_stack,
+        stack,
+        0o644,
+        existing.as_deref(),
+    ));
+    Ok(())
+}
+
+fn plan_greetd_refresh(
+    paths: &Paths,
+    user_exists: &dyn Fn(&str) -> bool,
+    files: &mut Vec<apply::PlannedFile>,
+    warnings: &mut Vec<String>,
+) -> Result<(), AuthctlError> {
+    apply::check_not_symlink(&paths.greetd_config)?;
+    let Some(existing) = apply::read_optional(&paths.greetd_config)? else {
+        return Ok(());
+    };
+    let hookup = greetd::inspect(&existing);
+    if !hookup.runs_metis_greeter {
+        return Ok(());
+    }
+    let cage = paths.binary("cage");
+    let greeter = paths.binary("metis-greeter");
+    let (Some(cage), Some(greeter)) = (cage.as_deref(), greeter.as_deref()) else {
+        warnings.push("cage or metis-greeter is missing; greetd config left unchanged".into());
+        return Ok(());
+    };
+    let Some(user) = GREETER_USERS.iter().copied().find(|user| user_exists(user)) else {
+        warnings.push(
+            "greetd's greeter account (_greetd or greeter) does not exist; greetd config left unchanged"
+                .into(),
+        );
+        return Ok(());
+    };
+    let vt = greetd::terminal_vt(&existing).unwrap_or_else(|| "1".into());
+    let rendered = render_config(&vt, cage, greeter, user)?;
+    let command = greetd_command(toml_path(cage)?, toml_path(greeter)?)?;
+    let next = if existing.starts_with(GREETD_WRITTEN_BY) {
+        rendered
+    } else if hookup
+        .command
+        .as_deref()
+        .is_some_and(|cmd| command_matches(paths, cmd))
+    {
+        existing.clone()
+    } else {
+        greetd::with_command(&existing, &command)
+    };
+    let mode_bits = fs::metadata(&paths.greetd_config).map_or(0o644, |m| {
+        std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777
+    });
+    files.push(apply::planned(
+        &paths.greetd_config,
+        next,
+        mode_bits,
+        Some(&existing),
+    ));
+    Ok(())
+}
+
+/// Plan an upgrade refresh. Reads only; safe for `--dry-run`.
+pub fn plan_upgrade(
+    paths: &Paths,
+    opts: ApplyOptions,
+    user_exists: &dyn Fn(&str) -> bool,
+) -> Result<Plan, AuthctlError> {
+    let flavor = Flavor::detect(paths);
+    let mut warnings = Vec::new();
+    let mut files = Vec::new();
+    if flavor == Flavor::Nixos {
+        warnings.push(
+            "NixOS generates greetd and PAM from configuration.nix; rebuild the system".into(),
+        );
+        return Ok(Plan {
+            flavor,
+            mode: AuthMode::Local,
+            summary: "upgrade".into(),
+            files,
+            warnings,
+            nix_snippet: None,
+        });
+    }
+    let hookup = apply::greetd_hookup(paths);
+    let loaded = upgrade_mode(paths, &mut warnings);
+    if let Some(mode) = &loaded {
+        plan_pam_refresh(
+            paths,
+            flavor,
+            mode,
+            &hookup,
+            opts,
+            &mut files,
+            &mut warnings,
+        )?;
+    }
+    let mode = loaded.unwrap_or(AuthMode::Local);
+    plan_greetd_refresh(paths, user_exists, &mut files, &mut warnings)?;
+    Ok(Plan {
+        flavor,
+        mode,
+        summary: "upgrade".into(),
+        files,
+        warnings,
+        nix_snippet: None,
+    })
+}
+
+/// Refresh greetd and the managed PAM stack after an install (root).
+pub fn upgrade(
+    paths: &Paths,
+    opts: ApplyOptions,
+    user_exists: &dyn Fn(&str) -> bool,
+) -> Result<Applied, AuthctlError> {
+    let plan = plan_upgrade(paths, opts, user_exists)?;
     apply::commit(paths, &plan)
 }
 
@@ -881,6 +1076,99 @@ mod tests {
         assert!(ls.missing_packages.is_empty());
         assert!(!ls.configured, "agreety, not the Metis greeter");
         assert_eq!(ls.boot_dm.as_deref(), Some("gdm.service"));
+    }
+
+    fn stale_command(root: &Root) {
+        let config = format!(
+            "{GREETD_WRITTEN_BY}\n[terminal]\nvt = 7\n\n[default_session]\ncommand = \"cage -s -- metis-greeter\"\nuser = \"_greetd\"\n\n[general]\nservice = \"metis-greeter\"\n"
+        );
+        fs::write(&root.paths.greetd_config, config).unwrap();
+    }
+
+    #[test]
+    fn upgrade_is_noop_when_greetd_runs_another_greeter() {
+        let root = Root::ubuntu_with_gdm("upgrade-other");
+        let before = fs::read_to_string(&root.paths.greetd_config).unwrap();
+        let applied = upgrade(&root.paths, ApplyOptions::default(), &|u| u == "_greetd").unwrap();
+        assert!(applied.changed.is_empty());
+        assert_eq!(
+            fs::read_to_string(&root.paths.greetd_config).unwrap(),
+            before
+        );
+        assert!(!root.paths.pam_stack.exists());
+    }
+
+    #[test]
+    fn upgrade_refreshes_stale_command_and_managed_stack() {
+        let root = Root::ubuntu_with_gdm("upgrade-stale");
+        set_up(&root);
+        stale_command(&root);
+        let old_stack = fs::read_to_string(&root.paths.pam_stack).unwrap();
+        let stripped = old_stack
+            .lines()
+            .filter(|line| !line.contains("pam_metis.so"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&root.paths.pam_stack, stripped).unwrap();
+        assert!(!root.status().command_current);
+
+        let applied = upgrade(&root.paths, ApplyOptions::default(), &|u| u == "_greetd").unwrap();
+        assert!(
+            applied
+                .changed
+                .iter()
+                .any(|p| p == &root.paths.greetd_config)
+        );
+        assert!(applied.changed.iter().any(|p| p == &root.paths.pam_stack));
+        let ls = root.status();
+        assert!(ls.configured && ls.command_current);
+        let stack = fs::read_to_string(&root.paths.pam_stack).unwrap();
+        assert!(stack.contains("pam_metis.so ui=metis"));
+        let config = fs::read_to_string(&root.paths.greetd_config).unwrap();
+        assert!(config.starts_with(GREETD_WRITTEN_BY));
+        assert!(config.contains("XKB_DEFAULT_LAYOUT="));
+        assert!(config.contains("vt = 7"));
+        assert_eq!(
+            boot_display_manager(&root.paths).as_deref(),
+            Some("gdm.service"),
+            "upgrade never switches display managers"
+        );
+
+        let again = upgrade(&root.paths, ApplyOptions::default(), &|u| u == "_greetd").unwrap();
+        assert!(again.changed.is_empty(), "idempotent");
+    }
+
+    #[test]
+    fn upgrade_leaves_hand_edited_stack_and_patches_custom_greetd() {
+        let root = Root::ubuntu_with_gdm("upgrade-custom");
+        set_up(&root);
+        fs::write(
+            &root.paths.pam_stack,
+            "# hand written\nauth include common-auth\n",
+        )
+        .unwrap();
+        fs::write(
+            &root.paths.greetd_config,
+            "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"cage -s -- metis-greeter\"\nuser = \"_greetd\"\n# keep me\n\n[general]\nservice = \"metis-greeter\"\n",
+        )
+        .unwrap();
+        let applied = upgrade(&root.paths, ApplyOptions::default(), &|u| u == "_greetd").unwrap();
+        assert!(
+            applied
+                .changed
+                .iter()
+                .any(|p| p == &root.paths.greetd_config)
+        );
+        assert!(!applied.changed.iter().any(|p| p == &root.paths.pam_stack));
+        assert_eq!(
+            fs::read_to_string(&root.paths.pam_stack).unwrap(),
+            "# hand written\nauth include common-auth\n"
+        );
+        let config = fs::read_to_string(&root.paths.greetd_config).unwrap();
+        assert!(config.contains("# keep me"), "{config}");
+        assert!(config.contains("XKB_DEFAULT_LAYOUT="), "{config}");
+        assert!(root.status().command_current);
     }
 
     #[test]

@@ -204,9 +204,11 @@ install -Dm644 "$WORKSPACE/packaging/polkit/org.metis.policy" \
   "$STAGE/usr/share/polkit-1/actions/org.metis.policy"
 install -Dm644 "$WORKSPACE/packaging/polkit/49-metis-greeter.rules" \
   "$STAGE/usr/share/polkit-1/rules.d/49-metis-greeter.rules"
-# Example only — packages never overwrite an existing greetd config or switch
-# the display manager. Settings / metis-authctl login-screen setup write the
-# live /etc/greetd/config.toml when an administrator asks.
+# Example only. Packages never point greetd at Metis on a machine that still
+# uses another greeter, and never switch the display manager. First-time
+# setup is Settings / `metis-authctl login-screen setup`. After that,
+# package postinst runs `metis-authctl upgrade` to refresh a greetd config
+# that already starts metis-greeter.
 install -Dm644 "$ASSETS_DIR/greetd/config.toml.example" \
   "$STAGE/usr/share/metis/greetd/config.toml.example"
 

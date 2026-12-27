@@ -88,6 +88,7 @@ makedepends=(
 provides=('metis-desktop')
 conflicts=('metis-desktop')
 backup=('etc/pam.d/metis' 'etc/pam.d/metis-greeter')
+install=metis-desktop-git.install
 options=('!lto')
 source=("metis::git+https://github.com/digitalexpl0it/Metis.git")
 sha256sums=('SKIP')

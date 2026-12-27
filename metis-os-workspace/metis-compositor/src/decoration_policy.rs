@@ -243,48 +243,6 @@ pub fn looks_like_remote_viewer_session(app_id: Option<&str>, title: &str) -> bo
     }
 }
 
-#[cfg(test)]
-mod freerdp_detect_tests {
-    use super::{
-        id_looks_freerdp_client, looks_like_remote_viewer_session, title_looks_metis_remote_session,
-    };
-
-    #[test]
-    fn detects_freerdp_not_viewer() {
-        assert!(id_looks_freerdp_client("wlfreerdp"));
-        assert!(id_looks_freerdp_client("org.freerdp.wlfreerdp"));
-        assert!(id_looks_freerdp_client("xfreerdp3"));
-        assert!(!id_looks_freerdp_client("com.metis.Viewer"));
-        assert!(!id_looks_freerdp_client("firefox"));
-    }
-
-    #[test]
-    fn detects_metis_remote_session_not_connect_ui() {
-        assert!(title_looks_metis_remote_session("Metis Remote"));
-        assert!(title_looks_metis_remote_session("Metis Remote — DP-1"));
-        assert!(!title_looks_metis_remote_session("Metis Viewer"));
-        assert!(!title_looks_metis_remote_session("DP-1"));
-        assert!(looks_like_remote_viewer_session(
-            Some("com.metis.Viewer"),
-            "Metis Remote — HDMI-A-1"
-        ));
-        assert!(looks_like_remote_viewer_session(None, "Metis Remote"));
-        assert!(!looks_like_remote_viewer_session(
-            Some("com.metis.Viewer"),
-            "Metis Viewer"
-        ));
-        assert!(!looks_like_remote_viewer_session(None, "Metis Viewer"));
-        assert!(!looks_like_remote_viewer_session(
-            Some("firefox"),
-            "Metis Remote"
-        ));
-        assert!(looks_like_remote_viewer_session(
-            Some("wlfreerdp"),
-            "anything"
-        ));
-    }
-}
-
 /// True when the app id belongs to a Chromium-based browser (native CSD on Wayland).
 pub fn id_looks_chromium_family(app_id: &str) -> bool {
     let id = norm_app_id(app_id);
@@ -889,5 +847,40 @@ mod tests {
     fn decoration_bound_does_not_disable_ssd_in_resolve() {
         assert!(resolve_uses_ssd(None, None, false, None));
         assert!(!resolve_uses_ssd(None, None, true, None));
+    }
+
+    #[test]
+    fn detects_freerdp_not_viewer() {
+        assert!(id_looks_freerdp_client("wlfreerdp"));
+        assert!(id_looks_freerdp_client("org.freerdp.wlfreerdp"));
+        assert!(id_looks_freerdp_client("xfreerdp3"));
+        assert!(!id_looks_freerdp_client("com.metis.Viewer"));
+        assert!(!id_looks_freerdp_client("firefox"));
+    }
+
+    #[test]
+    fn detects_metis_remote_session_not_connect_ui() {
+        assert!(title_looks_metis_remote_session("Metis Remote"));
+        assert!(title_looks_metis_remote_session("Metis Remote — DP-1"));
+        assert!(!title_looks_metis_remote_session("Metis Viewer"));
+        assert!(!title_looks_metis_remote_session("DP-1"));
+        assert!(looks_like_remote_viewer_session(
+            Some("com.metis.Viewer"),
+            "Metis Remote — HDMI-A-1"
+        ));
+        assert!(looks_like_remote_viewer_session(None, "Metis Remote"));
+        assert!(!looks_like_remote_viewer_session(
+            Some("com.metis.Viewer"),
+            "Metis Viewer"
+        ));
+        assert!(!looks_like_remote_viewer_session(None, "Metis Viewer"));
+        assert!(!looks_like_remote_viewer_session(
+            Some("firefox"),
+            "Metis Remote"
+        ));
+        assert!(looks_like_remote_viewer_session(
+            Some("wlfreerdp"),
+            "anything"
+        ));
     }
 }

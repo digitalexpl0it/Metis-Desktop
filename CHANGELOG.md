@@ -9,6 +9,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- **Login-screen upgrades refresh themselves.** Installing or updating the
+  Ubuntu `.deb`, an Arch package, or `run-metis.sh --install-session` runs
+  `metis-authctl upgrade`. If greetd already starts `metis-greeter`, the
+  command is rewritten to the current cage / cursor / keyboard line. A
+  managed `/etc/pam.d/metis-greeter` is rewritten from the current template
+  so the `session pam_metis` hook that unlocks the keyring is present. A
+  hand-edited stack is left alone. The display manager is not switched.
+  Sign out and back in after the update.
 - **Packages ship `metis-greeter`.** The Ubuntu `.deb`, Arch packages, and Nix
   build install the login-screen binary, WebKitGTK 6 runtime, and
   `/usr/share/metis/greetd/config.toml.example`. Settings → **Metis login
@@ -136,8 +144,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Metis sessions use the Metis keyring.** `metis-secretsd` owns
   `org.freedesktop.secrets`. Existing GNOME login-keyring items are copied
   into the Metis vault. Password and Okta sign-in unlock that vault with no
-  extra password prompt at login or after login. Re-apply sign-in and
-  reinstall the session after updating, then sign out and back in.
+  extra password prompt at login or after login. Sign out and back in after
+  updating.
 
 ### Fixed
 
@@ -204,9 +212,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   keep a circular hover, and cage logs go to the journal instead of flashing
   on the VT. The clock stays above the login card in a short preview window.
   GTK 4.22 asks cage for the cursor-shape protocol, which cage 0.2.1 does not
-  provide, and the builtin fallback pointer was oversized. Run **Set up…**
-  again after updating so greetd uses the new command, and reinstall the
-  greeter.
+  provide, and the builtin fallback pointer was oversized.
 - **Chrome lost saved logins and bookmarks after a Metis login-screen
   sign-in.** greetd did not unlock the GNOME login keyring, and the session
   started an empty Metis vault in its place. Metis now imports those items
@@ -298,7 +304,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   latency HUD now also shows the IPC hop and ring overwrites. The internal
   compositor↔host IPC is now v4, so the compositor and `metis-rudp-host` must
   be updated together; the Metis Remote client protocol has not changed.
-- **Window titles and lock screen text are now properly shaped.** Arabic letters
+- **Window titles and lock screen text are now properly shaped.** This
+  restores the shaping that 0.1.0.34 dropped with rustybuzz. Arabic letters
   join, ligatures and combining marks render correctly, and mixed
   right-to-left / left-to-right titles lay out in the right order. Characters
   your main font lacks (Chinese, Japanese, Hebrew, symbols, …) fall back to

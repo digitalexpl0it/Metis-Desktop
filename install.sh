@@ -127,6 +127,7 @@ install_arch_package() {
   local build
   build="$(mktemp -d -t metis-makepkg.XXXXXX)"
   cp "$WORKSPACE/packaging/arch/PKGBUILD" "$build/"
+  cp "$WORKSPACE/packaging/arch/metis-desktop.install" "$build/"
   sed -i "s/^pkgver=.*/pkgver=${version//-/_}/" "$build/PKGBUILD"
   log "makepkg in $build (source: $REPO_ROOT)…"
   local flags=(-s -i -f --skipinteg)

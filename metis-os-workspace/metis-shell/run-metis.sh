@@ -590,6 +590,19 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
         echo "  Re-run install-session after building metis-secretsd."
     fi
 
+    # Refresh greetd's command and a managed PAM stack after the new binaries
+    # are in place. Does nothing when greetd still runs another greeter.
+    AUTHCTL_BIN=""
+    if [[ -x "$BIN_DST/metis-authctl" ]]; then
+        AUTHCTL_BIN="$BIN_DST/metis-authctl"
+    elif [[ -x /usr/bin/metis-authctl ]]; then
+        AUTHCTL_BIN=/usr/bin/metis-authctl
+    fi
+    if [[ -n "$AUTHCTL_BIN" ]]; then
+        echo "Refreshing login-screen greetd command and PAM stack …"
+        $SUDO "$AUTHCTL_BIN" upgrade || echo "WARNING: metis-authctl upgrade failed; login screen may still use the previous command." >&2
+    fi
+
     echo
     echo "Done. Log out, then pick 'Metis' from your login manager's session menu."
     echo "Tip: keep an SSH session open the first time; Ctrl+Alt+Backspace quits Metis,"

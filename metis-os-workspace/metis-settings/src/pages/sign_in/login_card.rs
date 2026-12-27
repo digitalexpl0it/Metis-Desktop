@@ -300,7 +300,7 @@ impl LoginCard {
             &if !ls.configured {
                 tr("greetd does not start the Metis login screen yet")
             } else if !ls.command_current {
-                tr("greetd starts the Metis login screen; set up again to refresh the command")
+                tr("greetd starts the Metis login screen with an older command")
             } else {
                 tr("greetd starts the Metis login screen")
             },

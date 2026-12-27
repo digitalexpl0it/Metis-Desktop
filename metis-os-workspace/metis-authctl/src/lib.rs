@@ -12,6 +12,9 @@
 //!   password login always remains as break-glass),
 //! - optionally the `service` line of `/etc/greetd/config.toml`, or the whole
 //!   file when an admin sets up the Metis login screen ([`login_screen`]),
+//!   and [`login_screen::upgrade`] after a package install so an already
+//!   configured Metis login screen picks up the current greetd command and
+//!   managed PAM stack,
 //! - the login-screen background in `/etc/metis/greeter.json`, with picture
 //!   copies under `/var/lib/metis/greeter` ([`greeter_background`]),
 //!

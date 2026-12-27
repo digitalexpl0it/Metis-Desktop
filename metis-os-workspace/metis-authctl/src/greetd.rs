@@ -88,6 +88,49 @@ pub fn terminal_vt(text: &str) -> Option<String> {
     None
 }
 
+/// `text` with `[default_session] command = "<command>"`. Other lines stay
+/// byte for byte. Missing command or section is appended.
+pub fn with_command(text: &str, command: &str) -> String {
+    let wanted = format!("command = \"{command}\"");
+    let has_line = inspect(text).command.is_some();
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut done = false;
+    let mut session_seen = false;
+    for line in text.lines() {
+        if let Some(name) = section(line) {
+            current = name.to_string();
+            session_seen |= current == "default_session";
+            out.push(line.to_string());
+            if current == "default_session" && !has_line && !done {
+                out.push(wanted.clone());
+                done = true;
+            }
+            continue;
+        }
+        if current == "default_session" && matches!(key_value(line), Some(("command", _))) {
+            if !done {
+                out.push(wanted.clone());
+                done = true;
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !done {
+        if !session_seen {
+            if out.last().is_some_and(|l| !l.trim().is_empty()) {
+                out.push(String::new());
+            }
+            out.push("[default_session]".into());
+        }
+        out.push(wanted);
+    }
+    let mut result = out.join("\n");
+    result.push('\n');
+    result
+}
+
 /// `text` with `[general] service = "<service>"`, adding the line or the
 /// section when missing.
 pub fn with_service(text: &str, service: &str) -> String {
@@ -172,6 +215,26 @@ service = "greetd"
         );
         assert_eq!(terminal_vt("[terminal]\nvt = \"$(reboot)\"\n"), None);
         assert_eq!(terminal_vt("[general]\nvt = 2\n"), None, "wrong section");
+    }
+
+    #[test]
+    fn edits_only_the_command_line() {
+        let edited = with_command(EXAMPLE, "cage -s -- /usr/bin/metis-greeter");
+        assert_eq!(
+            edited,
+            EXAMPLE.replace(
+                "command = \"cage -s -- metis-greeter\"",
+                "command = \"cage -s -- /usr/bin/metis-greeter\""
+            )
+        );
+        assert!(inspect(&edited).runs_metis_greeter);
+        assert_eq!(
+            with_command(&edited, "cage -s -- /usr/bin/metis-greeter"),
+            edited,
+            "idempotent"
+        );
+        assert!(edited.contains("user = \"greeter\""));
+        assert!(edited.contains("service = \"greetd\""));
     }
 
     #[test]

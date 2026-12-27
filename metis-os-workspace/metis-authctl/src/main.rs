@@ -35,6 +35,8 @@ USAGE:
   metis-authctl login-screen [status|install|setup|on|off] [--json]
                                                    (greetd + metis-greeter as the
                                                    display manager; see below)
+  metis-authctl upgrade [--dry-run] [--json]        (refresh greetd + managed PAM
+                                                   after a package install)
   metis-authctl greeter-background --stdin [--json]
                                                    (login screen picture, colour,
                                                    or gradient; Settings sends JSON)
@@ -322,6 +324,7 @@ fn main() -> ExitCode {
             })
         }
         "test" => run_test(&paths, &opts),
+        "upgrade" => run_upgrade(&paths, &opts),
         "login-screen" => run_login_screen(&paths, &opts),
         "greeter-background" => {
             let result = require_root().and_then(|()| {
@@ -688,6 +691,49 @@ fn run_change(paths: &Paths, opts: &Opts, change: Result<AuthChange, AuthctlErro
     }
     finish(opts.json, result, |r| {
         change_text(&r.plan, r.applied.as_ref(), dry_run)
+    })
+}
+
+fn run_upgrade(paths: &Paths, opts: &Opts) -> ExitCode {
+    let result = (|| {
+        let plan = login_screen::plan_upgrade(paths, apply_options(opts), &|user| {
+            metis_authctl::accounts::account_uid(user).is_some()
+        })?;
+        if opts.dry_run {
+            return Ok(ChangeResult {
+                plan,
+                applied: None,
+            });
+        }
+        require_root()?;
+        let applied = apply::commit(paths, &plan)?;
+        Ok(ChangeResult {
+            plan,
+            applied: Some(applied),
+        })
+    })();
+    let dry_run = opts.dry_run;
+    if opts.json && !dry_run {
+        return finish(
+            true,
+            result.and_then(|r| {
+                r.applied.ok_or_else(|| {
+                    AuthctlError::Config("upgrade finished without a commit result".into())
+                })
+            }),
+            |_| String::new(),
+        );
+    }
+    finish(opts.json, result, |r| {
+        if r.applied.as_ref().is_some_and(|a| a.changed.is_empty()) {
+            let mut out = "Sign-in files are already current.".to_string();
+            for warning in &r.plan.warnings {
+                out.push_str(&format!("\nwarning: {warning}"));
+            }
+            out
+        } else {
+            change_text(&r.plan, r.applied.as_ref(), dry_run)
+        }
     })
 }
 

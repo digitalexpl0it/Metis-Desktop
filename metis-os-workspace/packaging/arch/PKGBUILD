@@ -91,6 +91,7 @@ makedepends=(
 provides=('metis-desktop')
 conflicts=('metis-desktop')
 backup=('etc/pam.d/metis' 'etc/pam.d/metis-greeter')
+install=metis-desktop.install
 options=('!lto')
 if [[ -n "${METIS_LOCAL_SRC:-}" ]]; then
   source=()

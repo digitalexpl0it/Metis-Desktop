@@ -198,27 +198,6 @@ fn append_ozone_platform_x11(argv: &mut Vec<String>) {
     argv.push("--ozone-platform=x11".into());
 }
 
-#[cfg(test)]
-mod ozone_render_node_tests {
-    use super::append_ozone_render_node_override;
-    use std::path::Path;
-
-    #[test]
-    fn appends_render_node_override_once() {
-        let mut argv = vec!["github-desktop".to_string()];
-        append_ozone_render_node_override(&mut argv, Path::new("/dev/dri/renderD129"));
-        assert_eq!(
-            argv,
-            vec![
-                "github-desktop".to_string(),
-                "--render-node-override=/dev/dri/renderD129".to_string(),
-            ]
-        );
-        append_ozone_render_node_override(&mut argv, Path::new("/dev/dri/renderD128"));
-        assert_eq!(argv.len(), 2, "must not duplicate the flag");
-    }
-}
-
 /// PRIME render-offload steering for the discrete high-power GPU on a hybrid
 /// (Optimus / muxless) laptop.
 ///
@@ -755,5 +734,26 @@ fn strip_wrapping_quotes(token: &mut String) {
             token.pop();
             token.remove(0);
         }
+    }
+}
+
+#[cfg(test)]
+mod ozone_render_node_tests {
+    use super::append_ozone_render_node_override;
+    use std::path::Path;
+
+    #[test]
+    fn appends_render_node_override_once() {
+        let mut argv = vec!["github-desktop".to_string()];
+        append_ozone_render_node_override(&mut argv, Path::new("/dev/dri/renderD129"));
+        assert_eq!(
+            argv,
+            vec![
+                "github-desktop".to_string(),
+                "--render-node-override=/dev/dri/renderD129".to_string(),
+            ]
+        );
+        append_ozone_render_node_override(&mut argv, Path::new("/dev/dri/renderD128"));
+        assert_eq!(argv.len(), 2, "must not duplicate the flag");
     }
 }

@@ -3106,7 +3106,11 @@ Opened **2026-12-23**. Full design: ADR
       conffile / `backup=`), NixOS `security.pam.services.metis-greeter` from
       `programs.metis.greeter.signIn.{mode,idp}`. greetd's own package provides
       the `_greetd` / `greeter` account. `49-metis-greeter.rules` allows
-      Suspend / Restart / Power off for that local user._
+      Suspend / Restart / Power off for that local user.
+      Package postinst / Arch `.install` / `--install-session` run
+      `metis-authctl upgrade` so an existing Metis login screen picks up the
+      current greetd command and managed PAM stack without a manual Set up
+      or sign-in re-apply._
 
 ### G3. `pam_metis` core (Rust port)
 

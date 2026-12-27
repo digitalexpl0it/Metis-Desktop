@@ -179,6 +179,12 @@ fi
 if command -v ldconfig >/dev/null 2>&1; then
     ldconfig || true
 fi
+# Existing Metis login screens keep greetd and a managed PAM stack across
+# upgrades (conffiles). Refresh those files so the current command and
+# session hook land without a manual Set up / re-apply.
+if [ "$1" = "configure" ] && [ -x /usr/bin/metis-authctl ]; then
+    /usr/bin/metis-authctl upgrade || echo "metis-desktop: login-screen refresh skipped" >&2
+fi
 exit 0
 EOF
   chmod 0755 "$STAGE/DEBIAN/postinst"
