@@ -5,6 +5,25 @@ All notable changes to Metis are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **Share a single application window.** Zoom, browsers, OBS and other
+  ScreenCast apps can now share one window instead of a whole monitor. A
+  picker lists screens and open applications, and the stream follows the
+  window as it is resized and ends when it closes.
+
+### Fixed
+
+- **Apps keep launching after a stray `metis-compositor` run.**
+  `metis-compositor --help` and `--version` now print and exit, unknown
+  arguments are rejected, and a second compositor for the same user is
+  refused. The running compositor also re-creates its IPC sockets if they
+  are deleted.
+- **Screen sharing keeps streaming after the first frame.** The portal now
+  releases each capture frame before requesting the next one.
+
 ## [0.1.0.37] - 2026-12-27
 
 ### Security

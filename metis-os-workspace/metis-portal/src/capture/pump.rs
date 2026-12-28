@@ -10,7 +10,7 @@ use wayland_client::protocol::wl_shm::Format;
 use metis_capture::CaptureOptions;
 use metis_capture::dmabuf::format_is_bgr_order;
 
-use crate::capture::session::CaptureSession;
+use crate::capture::session::{CaptureSession, CaptureSource};
 use crate::pipewire::PipeWireHub;
 
 /// Convert compositor SHM pixels to PipeWire BGRx (gnome-remote-desktop's preferred layout).
@@ -96,12 +96,21 @@ pub fn spawn_screencast_pump(
     options: CaptureOptions,
     cancel: Arc<AtomicBool>,
 ) -> Option<thread::JoinHandle<()>> {
+    spawn_source_pump(pipewire, node_id, CaptureSource::Output(options), cancel)
+}
+
+pub fn spawn_source_pump(
+    pipewire: Arc<PipeWireHub>,
+    node_id: u32,
+    source: CaptureSource,
+    cancel: Arc<AtomicBool>,
+) -> Option<thread::JoinHandle<()>> {
     let pipewire_thread = Arc::clone(&pipewire);
     match thread::Builder::new()
         .name("metis-screencast".into())
         .spawn(move || {
             let pipewire = pipewire_thread;
-            let session = match CaptureSession::open(options) {
+            let session = match CaptureSession::open(source) {
                 Ok(s) => s,
                 Err(err) => {
                     tracing::error!(%err, "screencast capture session failed");
@@ -157,7 +166,7 @@ pub fn spawn_screencast_pump(
                                     frame.stride,
                                 ),
                             };
-                            match pipewire.push_frame(node_id, pixels) {
+                            match pipewire.push_frame(node_id, frame.width, frame.height, pixels) {
                                 Ok(()) => sent = true,
                                 Err(err) => tracing::warn!(%err, "pipewire push_frame failed"),
                             }
@@ -178,6 +187,10 @@ pub fn spawn_screencast_pump(
                                 "pipewire rejected dmabuf and capture buffer was not mappable"
                             );
                         }
+                    }
+                    Err(err) if !session.is_alive() => {
+                        tracing::info!(%err, node_id, "screencast source ended");
+                        break;
                     }
                     Err(err) => tracing::warn!(%err, "screencast frame capture failed"),
                 }

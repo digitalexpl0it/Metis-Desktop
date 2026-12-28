@@ -809,6 +809,10 @@ so each milestone is shippable on its own:
       `ext-image-copy-capture-v1` session + ~30 Hz frame pump pushes frames into
       a PipeWire output stream. DRM sessions advertise dmabuf capture and the
       portal prefers GBM/`SPA_DATA_DmaBuf` with MemFd fallback (2026-07-24).
+- [x] **ScreenCast window capture** (2026-12-27) — compositor exposes
+      `ext-foreign-toplevel-image-capture-source-manager-v1`; `metis-portal`
+      advertises `WINDOW` and shows a screen / application picker. Window
+      streams are SHM, renegotiate PipeWire on resize and end on close.
 - [x] **ScreenCast dmabuf zero-copy** — compositor advertises
       `DmabufConstraints` and renders into client dmabufs (no GLES readback);
       portal allocates via linux-dmabuf + GBM and pushes `SPA_DATA_DmaBuf` when

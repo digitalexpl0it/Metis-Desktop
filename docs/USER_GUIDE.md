@@ -302,8 +302,14 @@ screen share, etc.) use the freedesktop portal stack through **`metis-portal`**:
 **Screenshot** (`org.freedesktop.impl.portal.Screenshot`) and **ScreenCast**
 (PipeWire, dmabuf when available):
 
-- The **first** capture / share from an app may show a permission dialog; grant
-  it once and later requests proceed silently.
+- When an app (Zoom, a browser, OBS, Discord) can share a window, Metis opens
+  **Choose what to share**. Pick a display under **Screens** or one window
+  under **Applications**, then click **Share** (or double-click the item).
+  **Esc** cancels. A shared window keeps streaming while it is on another
+  workspace or minimized, follows resizes, and stops when the window closes.
+- Apps that only share the whole screen, and portal screenshots, show a
+  permission dialog the **first** time; grant it once and later requests
+  proceed silently.
 - Portal screenshots are saved as PNGs under `$XDG_RUNTIME_DIR/metis/metis-screenshot-*.png`
   (fails closed if `XDG_RUNTIME_DIR` is unset — no `/tmp` fallback)
   and returned to the requesting app as a `file://` URI.

@@ -4,7 +4,9 @@
 //! node or `file://` screenshot. CI / automation can set
 //! `METIS_PORTAL_AUTO_APPROVE=1` to skip the dialog.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,7 +29,7 @@ fn allowlist_key(kind: CaptureKind, app_label: &str) -> String {
     format!("{kind:?}:{app_label}")
 }
 
-fn auto_approve_env() -> bool {
+pub(crate) fn auto_approve_env() -> bool {
     matches!(
         std::env::var("METIS_PORTAL_AUTO_APPROVE").as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES")
@@ -128,10 +130,7 @@ pub async fn request_capture_consent(
         return true;
     }
 
-    let app_label_owned = app_label.to_string();
-    let allowed = tokio::task::spawn_blocking(move || run_consent_dialog(kind, &app_label_owned))
-        .await
-        .unwrap_or(false);
+    let allowed = run_consent_dialog(kind, app_label).await;
 
     if allowed && let Ok(mut list) = session_allowlist().lock() {
         list.insert(allowlist_key(kind, app_label));
@@ -139,9 +138,144 @@ pub async fn request_capture_consent(
     allowed
 }
 
-fn run_consent_dialog(kind: CaptureKind, app_label: &str) -> bool {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
-    let app_label = app_label.to_string();
+type UiJob = Box<dyn FnOnce() + Send>;
+
+/// How long a dialog waits for the user before it counts as declined.
+pub(crate) const DIALOG_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// GTK must stay on one thread for the life of the process.
+fn ui_thread() -> Option<&'static tokio::sync::mpsc::UnboundedSender<UiJob>> {
+    static UI: OnceLock<Option<tokio::sync::mpsc::UnboundedSender<UiJob>>> = OnceLock::new();
+    UI.get_or_init(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<UiJob>();
+        let spawned = std::thread::Builder::new()
+            .name("metis-portal-ui".into())
+            .spawn(move || {
+                if let Err(err) = gtk::init() {
+                    tracing::error!(%err, "portal UI: gtk init failed");
+                    return;
+                }
+                glib::MainContext::default().spawn_local(async move {
+                    while let Some(job) = rx.recv().await {
+                        job();
+                    }
+                });
+                glib::MainLoop::new(None, false).run();
+            });
+        match spawned {
+            Ok(_) => Some(tx),
+            Err(err) => {
+                tracing::error!(%err, "portal UI: failed to spawn UI thread");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// Show one dialog at a time on the UI thread. `build` receives the reply
+/// channel; dropping it without a reply yields `None`.
+pub(crate) async fn run_dialog<T, F>(build: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(tokio::sync::oneshot::Sender<T>) + Send + 'static,
+{
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let job: UiJob = Box::new(move || {
+        install_consent_css();
+        build(tx);
+    });
+    ui_thread()?.send(job).ok()?;
+    rx.await.ok()
+}
+
+/// Reply channel shared by a dialog's buttons; only the first answer counts.
+pub(crate) struct DialogReply<T> {
+    tx: RefCell<Option<tokio::sync::oneshot::Sender<T>>>,
+    window: glib::WeakRef<gtk::Window>,
+}
+
+impl<T: 'static> DialogReply<T> {
+    pub(crate) fn new(window: &gtk::Window, tx: tokio::sync::oneshot::Sender<T>) -> Rc<Self> {
+        let reply = Rc::new(Self {
+            tx: RefCell::new(Some(tx)),
+            window: window.downgrade(),
+        });
+        let weak = Rc::downgrade(&reply);
+        glib::timeout_add_local_once(DIALOG_TIMEOUT, move || {
+            if let Some(reply) = weak.upgrade() {
+                reply.finish(None);
+            }
+        });
+        let on_close = Rc::clone(&reply);
+        window.connect_close_request(move |_| {
+            on_close.tx.borrow_mut().take();
+            glib::Propagation::Proceed
+        });
+        let keys = gtk::EventControllerKey::new();
+        let on_escape = Rc::clone(&reply);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                on_escape.finish(None);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+        reply
+    }
+
+    pub(crate) fn finish(&self, value: Option<T>) {
+        let Some(tx) = self.tx.borrow_mut().take() else {
+            return;
+        };
+        if let Some(value) = value {
+            let _ = tx.send(value);
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.destroy();
+        }
+    }
+}
+
+/// Themed overlay window used by every portal dialog.
+pub(crate) fn dialog_window(title: &str, width: i32) -> (gtk::Window, gtk::Box) {
+    let window = gtk::Window::builder()
+        .title(title)
+        .resizable(false)
+        .decorated(false)
+        .default_width(width)
+        .build();
+    window.add_css_class("metis-portal-consent-window");
+
+    if gtk4_layer_shell::is_supported() {
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_keyboard_mode(KeyboardMode::Exclusive);
+        window.set_namespace(Some("metis-portal-consent"));
+        window.set_anchor(Edge::Top, true);
+        window.set_margin(Edge::Top, 56);
+    }
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    root.add_css_class("metis-portal-consent");
+    root.set_width_request(width);
+    window.set_child(Some(&root));
+    (window, root)
+}
+
+pub(crate) fn dialog_label(text: &str, class: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_max_width_chars(60);
+    label.add_css_class(class);
+    label
+}
+
+async fn run_consent_dialog(kind: CaptureKind, app_label: &str) -> bool {
     let title: &'static str = match kind {
         CaptureKind::Screenshot => "Screenshot request",
         CaptureKind::Screencast => "Screen share request",
@@ -150,85 +284,15 @@ fn run_consent_dialog(kind: CaptureKind, app_label: &str) -> bool {
         CaptureKind::Screenshot => format!("{app_label} wants to take a screenshot."),
         CaptureKind::Screencast => format!("{app_label} wants to share your screen."),
     };
-
-    let thread = std::thread::Builder::new()
-        .name("metis-portal-consent".into())
-        .spawn(move || {
-            if gtk::gdk::Display::default().is_none()
-                && let Err(err) = gtk::init()
-            {
-                tracing::error!(%err, "consent dialog: gtk init failed");
-                let _ = tx.try_send(false);
-                return;
-            }
-
-            install_consent_css();
-
-            let app = gtk::Application::builder()
-                .application_id("io.metis.portal.consent")
-                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-                .build();
-
-            let tx_activate = tx.clone();
-            app.connect_activate(move |app| {
-                present_dialog(app, title, &body, tx_activate.clone());
-            });
-
-            let argv: [&str; 0] = [];
-            let _ = app.run_with_args(&argv);
-            // Deny if the dialog closed without an explicit choice.
-            let _ = tx.try_send(false);
-        });
-
-    match thread {
-        Ok(handle) => {
-            let result = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
-            let _ = handle.join();
-            result
-        }
-        Err(err) => {
-            tracing::error!(%err, "consent dialog: failed to spawn UI thread");
-            false
-        }
-    }
+    run_dialog(move |tx| present_dialog(title, &body, tx))
+        .await
+        .unwrap_or(false)
 }
 
-fn present_dialog(
-    app: &gtk::Application,
-    title: &'static str,
-    body: &str,
-    tx: std::sync::mpsc::SyncSender<bool>,
-) {
-    let window = gtk::ApplicationWindow::builder()
-        .application(app)
-        .title(title)
-        .resizable(false)
-        .decorated(false)
-        .default_width(420)
-        .build();
-    window.add_css_class("metis-portal-consent-window");
-
-    window.init_layer_shell();
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::Exclusive);
-    window.set_namespace(Some("metis-portal-consent"));
-    window.set_anchor(Edge::Top, true);
-    window.set_margin(Edge::Top, 56);
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    root.add_css_class("metis-portal-consent");
-    root.set_width_request(420);
-
-    let heading = gtk::Label::new(Some(title));
-    heading.set_xalign(0.0);
-    heading.add_css_class("metis-portal-consent-title");
-    root.append(&heading);
-
-    let msg = gtk::Label::new(Some(body));
-    msg.set_xalign(0.0);
-    msg.set_wrap(true);
-    msg.add_css_class("metis-portal-consent-body");
-    root.append(&msg);
+fn present_dialog(title: &'static str, body: &str, tx: tokio::sync::oneshot::Sender<bool>) {
+    let (window, root) = dialog_window(title, 420);
+    root.append(&dialog_label(title, "metis-portal-consent-title"));
+    root.append(&dialog_label(body, "metis-portal-consent-body"));
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.set_halign(gtk::Align::End);
@@ -240,61 +304,42 @@ fn present_dialog(
     actions.append(&allow);
     root.append(&actions);
 
-    window.set_child(Some(&root));
-
-    let decide = {
-        let app = app.clone();
-        let window = window.clone();
-        move |allowed: bool| {
-            let _ = tx.try_send(allowed);
-            window.close();
-            app.quit();
-        }
-    };
+    let reply = DialogReply::new(&window, tx);
     {
-        let decide = decide.clone();
-        deny.connect_clicked(move |_| decide(false));
+        let reply = Rc::clone(&reply);
+        deny.connect_clicked(move |_| reply.finish(Some(false)));
     }
-    {
-        let decide = decide.clone();
-        allow.connect_clicked(move |_| decide(true));
-    }
-    window.connect_close_request({
-        let decide = decide.clone();
-        move |_| {
-            decide(false);
-            glib::Propagation::Proceed
-        }
-    });
+    allow.connect_clicked(move |_| reply.finish(Some(true)));
 
     window.present();
+    deny.grab_focus();
 }
 
-fn theme_token_name() -> &'static str {
-    match metis_config::load_theme_preference().unwrap_or(metis_config::ThemeMode::Dark) {
-        metis_config::ThemeMode::Light => "light",
-        metis_config::ThemeMode::Dark => "dark",
-        metis_config::ThemeMode::System => {
-            if gtk::Settings::default()
-                .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
-                .unwrap_or(true)
-            {
-                "dark"
-            } else {
-                "light"
-            }
-        }
-    }
+thread_local! {
+    static CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    static SYSTEM_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 fn install_consent_css() {
     let Some(display) = gtk::gdk::Display::default() else {
         return;
     };
-    let name = theme_token_name();
-    let tokens = metis_config::load_theme_tokens(name);
-    if let Some(settings) = gtk::Settings::default() {
-        let scheme = if name == "dark" {
+    let settings = gtk::Settings::default();
+    let system_dark = SYSTEM_DARK.with(|cell| {
+        if let Some(dark) = cell.get() {
+            return dark;
+        }
+        let dark = settings
+            .as_ref()
+            .map(|s| s.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark)
+            .unwrap_or(true);
+        cell.set(Some(dark));
+        dark
+    });
+    let resolved = metis_config::resolve_ui_theme(system_dark);
+    let tokens = resolved.tokens;
+    if let Some(settings) = settings {
+        let scheme = if resolved.is_dark {
             gtk::InterfaceColorScheme::Dark
         } else {
             gtk::InterfaceColorScheme::Light
@@ -304,6 +349,7 @@ fn install_consent_css() {
         }
     }
 
+    let base = &tokens.surface;
     let surface = &tokens.surface_raised;
     let text = &tokens.text;
     let muted = &tokens.text_muted;
@@ -331,28 +377,107 @@ fn install_consent_css() {
             color: {muted};
         }}
         button.metis-portal-consent-allow {{
+            background-image: none;
             background-color: {accent};
             color: #ffffff;
             border-radius: 8px;
             padding: 8px 16px;
             border: none;
         }}
+        button.metis-portal-consent-allow label {{
+            color: #ffffff;
+            font-weight: 600;
+        }}
+        button.metis-portal-consent-allow:disabled {{
+            opacity: 0.45;
+        }}
         button.metis-portal-consent-deny {{
+            background-image: none;
             background-color: transparent;
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
             padding: 8px 16px;
         }}
+        button.metis-portal-consent-deny label {{
+            color: {text};
+        }}
+        button.metis-portal-tab {{
+            background-image: none;
+            background-color: transparent;
+            color: {muted};
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 6px 14px;
+            box-shadow: none;
+        }}
+        button.metis-portal-tab label {{
+            color: {muted};
+        }}
+        button.metis-portal-tab:checked {{
+            background-color: {base};
+            border-color: {border};
+            color: {text};
+        }}
+        button.metis-portal-tab:checked label {{
+            color: {text};
+            font-weight: 600;
+        }}
+        scrolledwindow.metis-portal-sources,
+        flowbox.metis-portal-grid,
+        flowbox.metis-portal-grid > flowboxchild {{
+            background-color: transparent;
+            padding: 0;
+        }}
+        button.metis-portal-source {{
+            background-image: none;
+            background-color: {base};
+            color: {text};
+            border: 2px solid transparent;
+            border-radius: 12px;
+            padding: 8px;
+            box-shadow: none;
+        }}
+        button.metis-portal-source:hover {{
+            border-color: {border};
+        }}
+        button.metis-portal-source:checked {{
+            background-color: alpha({accent}, 0.14);
+            border-color: {accent};
+            color: {text};
+        }}
+        button.metis-portal-source .metis-portal-source-title {{
+            color: {text};
+            font-size: 13px;
+            font-weight: 600;
+        }}
+        button.metis-portal-source .metis-portal-source-detail {{
+            color: {muted};
+            font-size: 11px;
+        }}
+        .metis-portal-thumb {{
+            background-color: {surface};
+            border-radius: 8px;
+            color: {muted};
+        }}
+        .metis-portal-thumb image {{
+            color: {muted};
+        }}
         "#
     );
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(&css);
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    CSS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let provider = slot.get_or_insert_with(|| {
+            let provider = gtk::CssProvider::new();
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            provider
+        });
+        provider.load_from_string(&css);
+    });
 }
 
 #[cfg(test)]

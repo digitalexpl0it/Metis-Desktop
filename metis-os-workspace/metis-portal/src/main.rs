@@ -5,6 +5,7 @@ mod compositor_ipc;
 mod compositor_remote_input;
 mod consent;
 mod mutter;
+mod picker;
 mod pipewire;
 mod power_profile;
 mod screencast;

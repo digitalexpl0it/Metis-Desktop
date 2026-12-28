@@ -242,6 +242,7 @@ pub struct MetisState {
     pub monitor: MonitorRect,
     pub ipc_listener: Option<std::os::unix::net::UnixListener>,
     pub events_listener: Option<std::os::unix::net::UnixListener>,
+    pub ipc_socket_guard: Option<crate::ipc_socket::SocketGuard>,
     pub event_bus: EventBus,
     /// Sliding-window budget for command IPC (Phase 18 B).
     pub ipc_rate_limit: metis_protocol::SlidingWindow,
@@ -628,6 +629,7 @@ impl MetisState {
             },
             ipc_listener: None,
             events_listener: None,
+            ipc_socket_guard: None,
             event_bus: EventBus::default(),
             ipc_rate_limit: metis_protocol::SlidingWindow::ipc_requests(),
             event_subscribe_rate_limit: metis_protocol::SlidingWindow::event_subscribes(),

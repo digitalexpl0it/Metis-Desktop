@@ -33,6 +33,7 @@ mod input;
 mod ipc;
 mod ipc_dispatch;
 mod ipc_handlers;
+mod ipc_socket;
 mod keybinds;
 mod lock;
 mod lock_auth_cues;
@@ -163,6 +164,29 @@ fn select_backend() -> Backend {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = match parse_cli(std::env::args().skip(1)) {
+        Ok(Cli::Run { command }) => command,
+        Ok(Cli::Help) => {
+            print!("{CLI_HELP}");
+            return Ok(());
+        }
+        Ok(Cli::Version) => {
+            println!("metis-compositor {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(message) => {
+            eprint!("metis-compositor: {message}\n\n{CLI_HELP}");
+            std::process::exit(2);
+        }
+    };
+    let _instance = match ipc_socket::InstanceLock::acquire() {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("metis-compositor: {err}");
+            std::process::exit(1);
+        }
+    };
+
     // Before any EGL/GLES: NVIDIA proprietary drivers leak host RAM on every
     // glFenceSync (Smithay TextureSync). Session wrapper sets this too; set it
     // here so `run-metis.sh` / direct launches get the same mitigation.
@@ -287,7 +311,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
     };
 
-    let client = parse_client_command();
     state.queue_startup(shell, client);
 
     tracing::info!(
@@ -857,12 +880,47 @@ fn resolve_metis_polkit_agent() -> Option<std::path::PathBuf> {
     })
 }
 
-fn parse_client_command() -> Option<String> {
-    let mut args = std::env::args().skip(1);
-    match (args.next().as_deref(), args.next()) {
-        (Some("-c" | "--command"), Some(command)) => Some(command),
-        _ => None,
+const CLI_HELP: &str = "\
+Usage: metis-compositor [-c|--command <command>]
+
+Options:
+  -c, --command <command>  Start <command> inside the new session
+  -h, --help               Show this help and exit
+  -V, --version            Show the version and exit
+
+Environment:
+  METIS_BACKEND=winit|drm  Force the nested or standalone backend
+  METIS_NO_SHELL=1         Do not start the Metis shell
+";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Cli {
+    Run { command: Option<String> },
+    Help,
+    Version,
+}
+
+fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut args = args.into_iter();
+    let mut command = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Cli::Help),
+            "-V" | "--version" => return Ok(Cli::Version),
+            "-c" | "--command" => {
+                command = Some(
+                    args.next()
+                        .filter(|c| !c.is_empty())
+                        .ok_or_else(|| format!("{arg} needs a command"))?,
+                );
+            }
+            other => match other.strip_prefix("--command=") {
+                Some(value) if !value.is_empty() => command = Some(value.to_string()),
+                _ => return Err(format!("unknown argument '{other}'")),
+            },
+        }
     }
+    Ok(Cli::Run { command })
 }
 
 /// NVIDIA proprietary: `__GL_4718a5=0` avoids a host-memory leak on
@@ -886,5 +944,33 @@ fn maybe_apply_nvidia_fence_workaround() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe {
         std::env::set_var("__GL_4718a5", "0");
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn cli(args: &[&str]) -> Result<Cli, String> {
+        parse_cli(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn help_and_unknown_flags_never_start_a_session() {
+        assert_eq!(cli(&["--help"]), Ok(Cli::Help));
+        assert_eq!(cli(&["-h"]), Ok(Cli::Help));
+        assert_eq!(cli(&["--version"]), Ok(Cli::Version));
+        assert!(cli(&["--bogus"]).is_err());
+        assert!(cli(&["-c"]).is_err());
+    }
+
+    #[test]
+    fn command_flag_is_accepted() {
+        assert_eq!(cli(&[]), Ok(Cli::Run { command: None }));
+        let foot = Ok(Cli::Run {
+            command: Some("foot".into()),
+        });
+        assert_eq!(cli(&["-c", "foot"]), foot);
+        assert_eq!(cli(&["--command=foot"]), foot);
     }
 }

@@ -1,5 +1,6 @@
 //! Persistent ext-image-copy-capture session for live ScreenCast frames.
 
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use wayland_client::{
@@ -8,7 +9,12 @@ use wayland_client::{
     protocol::{wl_output::WlOutput, wl_registry::WlRegistry, wl_shm::Format, wl_shm::WlShm},
 };
 use wayland_protocols::ext::{
+    foreign_toplevel_list::v1::client::{
+        ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+        ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+    },
     image_capture_source::v1::client::{
+        ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
         ext_image_capture_source_v1::ExtImageCaptureSourceV1,
         ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
     },
@@ -28,10 +34,32 @@ use metis_capture::{
     BufferFormat, CaptureOptions, DmabufBuffer, DmabufOffer, Frame, ShmBuffer, prefer_shm_format,
 };
 
-enum CaptureMode {
-    #[allow(dead_code)]
-    OneShot,
-    Continuous,
+/// Consecutive recoverable frame failures tolerated before giving up.
+const MAX_FRAME_RETRIES: u32 = 150;
+
+/// What a capture session shows.
+#[derive(Debug, Clone)]
+pub enum CaptureSource {
+    Output(CaptureOptions),
+    /// One compositor window, identified by its [`metis_protocol::WindowInfo::id`].
+    Window {
+        id: u32,
+        draw_cursor: bool,
+    },
+}
+
+impl CaptureSource {
+    fn draw_cursor(&self) -> bool {
+        match self {
+            Self::Output(options) => options.draw_cursor,
+            Self::Window { draw_cursor, .. } => *draw_cursor,
+        }
+    }
+}
+
+/// `ext-foreign-toplevel-list-v1` identifier the compositor assigns to window `id`.
+fn toplevel_identifier(id: u32) -> String {
+    format!("metis-{id}")
 }
 
 struct SessionState {
@@ -45,6 +73,7 @@ struct SessionState {
     _source: ExtImageCaptureSourceV1,
     session: ExtImageCopyCaptureSessionV1,
     frame_pending: bool,
+    retries: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -60,10 +89,11 @@ struct AppState {
     copy_manager: Option<ExtImageCopyCaptureManagerV1>,
     source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
     outputs: Vec<OutputInfo>,
-    options: CaptureOptions,
+    toplevel_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
+    toplevels: Vec<(ExtForeignToplevelHandleV1, String)>,
+    source: CaptureSource,
     session: Option<SessionState>,
     result: Option<Result<Frame, String>>,
-    mode: CaptureMode,
 }
 
 impl AppState {
@@ -77,21 +107,19 @@ impl AppState {
     }
 
     fn start_capture(&mut self, qh: &QueueHandle<Self>) {
-        let Some(output) = self.resolve_output() else {
-            self.fail("no wl_output for capture selection");
-            return;
-        };
-        let Some(source_manager) = self.source_manager.as_ref() else {
-            self.fail("ext output capture source manager missing");
-            return;
+        let source = match self.create_source(qh) {
+            Ok(source) => source,
+            Err(msg) => {
+                self.fail(msg);
+                return;
+            }
         };
         let Some(copy_manager) = self.copy_manager.as_ref() else {
             self.fail("ext image copy capture manager missing");
             return;
         };
 
-        let source = source_manager.create_source(&output, qh, ());
-        let wl_options = if self.options.draw_cursor {
+        let wl_options = if self.source.draw_cursor() {
             ext_image_copy_capture_manager_v1::Options::PaintCursors
         } else {
             ext_image_copy_capture_manager_v1::Options::empty()
@@ -114,11 +142,35 @@ impl AppState {
             _source: source,
             session,
             frame_pending: false,
+            retries: 0,
         });
     }
 
-    fn resolve_output(&self) -> Option<WlOutput> {
-        resolve_output(&self.outputs, &self.options)
+    fn create_source(&self, qh: &QueueHandle<Self>) -> Result<ExtImageCaptureSourceV1, String> {
+        match &self.source {
+            CaptureSource::Output(options) => {
+                let output = resolve_output(&self.outputs, options)
+                    .ok_or("no wl_output for capture selection")?;
+                let manager = self
+                    .source_manager
+                    .as_ref()
+                    .ok_or("ext output capture source manager missing")?;
+                Ok(manager.create_source(&output, qh, ()))
+            }
+            CaptureSource::Window { id, .. } => {
+                let manager = self
+                    .toplevel_manager
+                    .as_ref()
+                    .ok_or("ext toplevel capture source manager missing")?;
+                let want = toplevel_identifier(*id);
+                let (handle, _) = self
+                    .toplevels
+                    .iter()
+                    .find(|(_, ident)| *ident == want)
+                    .ok_or("the shared window is no longer open")?;
+                Ok(manager.create_source(handle, qh, ()))
+            }
+        }
     }
 
     fn on_session_done(&mut self, qh: &QueueHandle<Self>) {
@@ -131,8 +183,27 @@ impl AppState {
             self.fail(msg);
             return;
         }
-        session.constraints.stride =
-            effective_stride(session.constraints.width, session.constraints.stride);
+        // Keep the buffer a frame is being copied into; reallocate afterwards.
+        if session.frame_pending {
+            session.needs_allocate = true;
+            return;
+        }
+        session.constraints.stride = effective_stride(session.constraints.width, 0);
+        let (width, height) = (session.constraints.width, session.constraints.height);
+        if session
+            .dmabuf
+            .as_ref()
+            .is_some_and(|b| b.width != width || b.height != height)
+        {
+            session.dmabuf = None;
+        }
+        if session
+            .shm
+            .as_ref()
+            .is_some_and(|b| b.format.width != width || b.format.height != height)
+        {
+            session.shm = None;
+        }
 
         if session.dmabuf.is_none()
             && !session.dmabuf_failed
@@ -168,7 +239,9 @@ impl AppState {
             }
         }
 
-        self.request_frame(qh);
+        if self.result.is_none() {
+            self.request_frame(qh);
+        }
     }
 
     fn request_frame(&mut self, qh: &QueueHandle<Self>) {
@@ -178,14 +251,20 @@ impl AppState {
         if session.frame_pending {
             return;
         }
-        let frame = session.session.create_frame(qh, ());
-        if let Some(dmabuf) = session.dmabuf.as_ref() {
-            frame.attach_buffer(&dmabuf.buffer);
-        } else if let Some(shm) = session.shm.as_ref() {
-            frame.attach_buffer(&shm.buffer);
-        } else {
+        if session.needs_allocate {
+            session.needs_allocate = false;
+            self.on_session_done(qh);
             return;
         }
+        let buffer = if let Some(dmabuf) = session.dmabuf.as_ref() {
+            &dmabuf.buffer
+        } else if let Some(shm) = session.shm.as_ref() {
+            &shm.buffer
+        } else {
+            return;
+        };
+        let frame = session.session.create_frame(qh, ());
+        frame.attach_buffer(buffer);
         frame.damage_buffer(
             0,
             0,
@@ -234,14 +313,8 @@ impl AppState {
             self.fail("missing capture buffer on frame ready");
             return;
         };
-        if matches!(self.mode, CaptureMode::OneShot) {
-            if let Some(session) = self.session.take() {
-                session.session.destroy();
-            }
-            self.result = Some(Ok(frame));
-            return;
-        }
         session.frame_pending = false;
+        session.retries = 0;
         self.result = Some(Ok(frame));
     }
 
@@ -354,7 +427,7 @@ pub struct CaptureSession {
 }
 
 impl CaptureSession {
-    pub fn open(options: CaptureOptions) -> Result<Self, String> {
+    pub fn open(source: CaptureSource) -> Result<Self, String> {
         let conn = Connection::connect_to_env()
             .map_err(|err| format!("connect to WAYLAND_DISPLAY: {err}"))?;
         let (globals, mut queue) = registry_queue_init::<AppState>(&conn)
@@ -365,7 +438,22 @@ impl CaptureSession {
         let dmabuf_global = globals.bind(&qh, 3..=5, ()).ok();
         let copy_manager = globals.bind(&qh, 1..=1, ()).ok();
         let source_manager = globals.bind(&qh, 1..=1, ()).ok();
-        let outputs = bind_all_outputs(&globals, &qh);
+        let window = matches!(source, CaptureSource::Window { .. });
+        let outputs = if window {
+            Vec::new()
+        } else {
+            bind_all_outputs(&globals, &qh)
+        };
+        let toplevel_manager = if window {
+            globals.bind(&qh, 1..=1, ()).ok()
+        } else {
+            None
+        };
+        let toplevel_list: Option<ExtForeignToplevelListV1> = if window {
+            globals.bind(&qh, 1..=1, ()).ok()
+        } else {
+            None
+        };
 
         let mut state = AppState {
             shm,
@@ -373,10 +461,11 @@ impl CaptureSession {
             copy_manager,
             source_manager,
             outputs,
-            options,
+            toplevel_manager,
+            toplevels: Vec::new(),
+            source,
             session: None,
             result: None,
-            mode: CaptureMode::Continuous,
         };
 
         if state.copy_manager.is_none() || state.source_manager.is_none() {
@@ -385,7 +474,13 @@ impl CaptureSession {
                     .into(),
             );
         }
-        if state.outputs.is_empty() {
+        if window {
+            if state.toplevel_manager.is_none() || toplevel_list.is_none() {
+                return Err(
+                    "compositor does not expose window capture (rebuild metis-compositor)".into(),
+                );
+            }
+        } else if state.outputs.is_empty() {
             return Err("no wl_output available for capture".into());
         }
 
@@ -395,6 +490,9 @@ impl CaptureSession {
             .map_err(|err| format!("wayland roundtrip: {err}"))?;
 
         state.start_capture(&qh);
+        if let Some(list) = toplevel_list {
+            list.stop();
+        }
 
         let mut session = Self {
             _conn: conn,
@@ -427,17 +525,94 @@ impl CaptureSession {
         }
     }
 
-    pub fn capture_next_frame(&mut self) -> Result<Frame, String> {
-        self.state.result = None;
+    /// False once the compositor ended the session (e.g. the window closed).
+    pub fn is_alive(&self) -> bool {
+        self.state.session.is_some()
+    }
+
+    /// Wait for the compositor's buffer constraints and return their size.
+    pub fn buffer_size(&mut self) -> Result<(u32, u32), String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let Some(session) = self.state.session.as_ref() else {
+                return Err(match self.state.result.take() {
+                    Some(Err(err)) => err,
+                    _ => "capture session ended".into(),
+                });
+            };
+            if session.shm.is_some() || session.dmabuf.is_some() {
+                return Ok((session.constraints.width, session.constraints.height));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("capture constraints timed out".into());
+            }
+            self.dispatch_for(left)?;
+        }
+    }
+
+    /// Dispatch events, waiting at most `timeout` for new ones.
+    fn dispatch_for(&mut self, timeout: Duration) -> Result<(), String> {
         let qh = self.queue.handle();
-        self.state.request_frame(&qh);
+        let err = |e: &dyn std::fmt::Display| format!("wayland dispatch: {e}");
+        self.queue.flush().map_err(|e| err(&e))?;
+        if self
+            .queue
+            .dispatch_pending(&mut self.state)
+            .map_err(|e| err(&e))?
+            == 0
+            && let Some(guard) = self.queue.prepare_read()
+        {
+            let mut fd = libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = i32::try_from(timeout.as_millis().max(1)).unwrap_or(i32::MAX);
+            // SAFETY: `fd` is one valid pollfd for the duration of the call.
+            let ready = unsafe { libc::poll(&mut fd, 1, ms) };
+            if ready > 0 {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(wayland_client::backend::WaylandError::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(err(&e)),
+                }
+            }
+            self.queue
+                .dispatch_pending(&mut self.state)
+                .map_err(|e| err(&e))?;
+        }
+        self.state.tick(&qh);
+        Ok(())
+    }
+
+    pub fn capture_next_frame(&mut self) -> Result<Frame, String> {
+        if self.state.session.is_none() {
+            return Err(match self.state.result.take() {
+                Some(Err(err)) => err,
+                _ => "capture session ended".into(),
+            });
+        }
+        // A frame that arrived after an earlier timeout is still the newest one.
+        if !matches!(self.state.result, Some(Ok(_))) {
+            self.state.result = None;
+        }
+        let qh = self.queue.handle();
+        if self.state.result.is_none() {
+            self.state.request_frame(&qh);
+        }
 
         let deadline = Instant::now() + Duration::from_millis(500);
-        while self.state.result.is_none() && Instant::now() < deadline {
-            self.queue
-                .blocking_dispatch(&mut self.state)
-                .map_err(|err| format!("wayland dispatch: {err}"))?;
-            self.state.tick(&qh);
+        while self.state.result.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if let Err(err) = self.dispatch_for(left) {
+                self.state.fail(err);
+                break;
+            }
         }
 
         match self.state.result.take() {
@@ -474,6 +649,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for AppState {
 wayland_client::delegate_noop!(AppState: ignore WlShm);
 wayland_client::delegate_noop!(AppState: ignore ZwpLinuxDmabufV1);
 wayland_client::delegate_noop!(AppState: ignore ExtOutputImageCaptureSourceManagerV1);
+wayland_client::delegate_noop!(AppState: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
 wayland_client::delegate_noop!(AppState: ignore ExtImageCopyCaptureManagerV1);
 wayland_client::delegate_noop!(AppState: ignore ExtImageCaptureSourceV1);
 wayland_client::delegate_noop!(AppState: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
@@ -518,6 +694,59 @@ impl Dispatch<WlOutput, usize> for AppState {
     }
 }
 
+impl Dispatch<ExtForeignToplevelListV1, ()> for AppState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtForeignToplevelListV1,
+        event: ext_foreign_toplevel_list_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
+            state.toplevels.push((toplevel, String::new()));
+        }
+    }
+
+    wayland_client::event_created_child!(AppState, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for AppState {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
+                if let Some((_, ident)) = state.toplevels.iter_mut().find(|(h, _)| h == proxy) {
+                    *ident = identifier;
+                }
+            }
+            ext_foreign_toplevel_handle_v1::Event::Closed => {
+                let closed = state
+                    .toplevels
+                    .iter()
+                    .find(|(h, _)| h == proxy)
+                    .map(|(_, ident)| ident.clone());
+                state.toplevels.retain(|(h, _)| h != proxy);
+                proxy.destroy();
+                if let CaptureSource::Window { id, .. } = state.source
+                    && closed == Some(toplevel_identifier(id))
+                {
+                    state.fail("the shared window was closed");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for AppState {
     fn event(
         state: &mut Self,
@@ -534,6 +763,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for AppState {
             ext_image_copy_capture_session_v1::Event::BufferSize { width, height, .. } => {
                 session.constraints.width = width;
                 session.constraints.height = height;
+                session.dmabuf_offer = DmabufOffer::default();
             }
             ext_image_copy_capture_session_v1::Event::ShmFormat {
                 format: WEnum::Value(fmt),
@@ -561,11 +791,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for AppState {
             }
             _ => {}
         }
-        if state.result.is_none()
-            && state
-                .session
-                .as_ref()
-                .is_some_and(|session| session.needs_allocate)
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.needs_allocate && !session.frame_pending)
         {
             if let Some(session) = state.session.as_mut() {
                 session.needs_allocate = false;
@@ -578,21 +807,49 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for AppState {
 impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for AppState {
     fn event(
         state: &mut Self,
-        _proxy: &ExtImageCopyCaptureFrameV1,
+        proxy: &ExtImageCopyCaptureFrameV1,
         event: <ExtImageCopyCaptureFrameV1 as wayland_client::Proxy>::Event,
         _data: &(),
         _conn: &Connection,
-        _qhandle: &QueueHandle<Self>,
+        qhandle: &QueueHandle<Self>,
     ) {
+        use ext_image_copy_capture_frame_v1::FailureReason;
         match event {
             ext_image_copy_capture_frame_v1::Event::Ready => {
+                // The protocol allows one frame per session at a time.
+                proxy.destroy();
                 if let Some(session) = state.session.as_mut() {
                     session.frame_pending = false;
                     session.frame_ready = true;
                 }
             }
-            ext_image_copy_capture_frame_v1::Event::Failed { .. } => {
-                state.fail("capture frame failed");
+            ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
+                proxy.destroy();
+                let Some(session) = state.session.as_mut() else {
+                    return;
+                };
+                session.frame_pending = false;
+                session.retries += 1;
+                match reason {
+                    WEnum::Value(FailureReason::Stopped) => {
+                        state.fail("capture session stopped");
+                    }
+                    _ if session.retries > MAX_FRAME_RETRIES => {
+                        state.fail(format!("capture frame kept failing ({reason:?})"));
+                    }
+                    WEnum::Value(FailureReason::BufferConstraints) => {
+                        // Usually a resize: new constraints arrived just before.
+                        if session.retries > 3 && session.dmabuf.is_some() {
+                            session.dmabuf = None;
+                            session.dmabuf_failed = true;
+                        }
+                        session.needs_allocate = false;
+                        state.on_session_done(qhandle);
+                    }
+                    _ => {
+                        state.result = Some(Err(format!("capture frame failed ({reason:?})")));
+                    }
+                }
             }
             _ => {}
         }
@@ -613,6 +870,57 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a running Metis compositor with one open window.
+    #[test]
+    #[ignore = "needs a running Metis compositor"]
+    fn live_window_and_output_capture() {
+        let window = crate::compositor_ipc::list_windows()
+            .into_iter()
+            .next()
+            .expect("an open window");
+        let mut session = CaptureSession::open(CaptureSource::Window {
+            id: window.id,
+            draw_cursor: true,
+        })
+        .unwrap();
+        let size = session.buffer_size().unwrap();
+        for _ in 0..5 {
+            let frame = session.capture_next_frame().unwrap();
+            assert_eq!((frame.width, frame.height), size);
+            assert!(frame.data.iter().any(|&b| b != 0));
+        }
+        metis_protocol::send_compositor_command(
+            &metis_protocol::CompositorCommand::SetFullscreen {
+                id: window.id,
+                enabled: !window.fullscreen,
+            },
+        )
+        .unwrap();
+        let resized = (0..60).any(|_| {
+            std::thread::sleep(Duration::from_millis(30));
+            let frame = session.capture_next_frame().unwrap();
+            (frame.width, frame.height) != size
+        });
+        assert!(resized, "capture did not follow the resize");
+
+        metis_protocol::send_compositor_command(&metis_protocol::CompositorCommand::CloseWindow {
+            id: window.id,
+        })
+        .unwrap();
+        let ended = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = session.capture_next_frame();
+            !session.is_alive()
+        });
+        assert!(ended, "capture outlived its window");
+
+        let mut output =
+            CaptureSession::open(CaptureSource::Output(CaptureOptions::default())).unwrap();
+        for _ in 0..5 {
+            output.capture_next_frame().unwrap();
+        }
+    }
 
     #[test]
     fn buffer_constraints_reject_zero_size() {

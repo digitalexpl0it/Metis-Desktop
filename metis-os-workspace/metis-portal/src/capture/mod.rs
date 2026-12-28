@@ -12,7 +12,8 @@ use metis_capture::{CaptureOptions, capture_output_frame, capture_png, frame_to_
 use crate::pipewire::PipeWireHub;
 
 pub use metis_capture::Frame;
-pub use pump::spawn_screencast_pump;
+pub use pump::{spawn_screencast_pump, spawn_source_pump};
+pub use session::CaptureSource;
 
 #[derive(Debug, Clone)]
 pub struct CapturedPng {
@@ -35,6 +36,19 @@ impl CaptureHub {
             .await
             .map(|c| c.path)
             .map_err(PortalError::Failed)
+    }
+
+    /// Physical capture size of window `id`.
+    pub async fn window_size(&self, id: u32) -> Result<(u32, u32), String> {
+        tokio::task::spawn_blocking(move || {
+            session::CaptureSession::open(CaptureSource::Window {
+                id,
+                draw_cursor: false,
+            })?
+            .buffer_size()
+        })
+        .await
+        .map_err(|err| format!("window capture probe: {err}"))?
     }
 
     pub async fn output_size(&self, connector: Option<&str>) -> (u32, u32) {

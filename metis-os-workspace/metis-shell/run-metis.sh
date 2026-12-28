@@ -748,11 +748,9 @@ binary_needs_rebuild() {
         return 0
     fi
 
-    # Stale-binary check WITHOUT executing the binary. We must NOT run the binary
-    # to probe it: `metis-compositor` ignores `--help` (its arg parser only knows
-    # `-c`/`--command`) and would boot a full nested compositor window — which
-    # looked exactly like the session "closing and auto-reopening". Just verify
-    # the ELF interpreter still exists on disk.
+    # Stale-binary check WITHOUT executing the binary. Older `metis-compositor`
+    # builds ignored `--help` and booted a full nested compositor window. Just
+    # verify the ELF interpreter still exists on disk.
     if [[ -n "$interp" && ! -f "$interp" ]]; then
         log "Stale binary: interpreter missing ($interp) — rebuild required."
         return 0
@@ -1076,9 +1074,8 @@ export RUST_LOG="${RUST_LOG:-metis_shell=info,metis_compositor=info,warn}"
         # those on XDG_DATA_DIRS so the Metis launcher/dock (via gio::AppInfo)
         # sees them. Mirrors assets/metis-session; harmless when absent.
         metis_extend_data_dirs
-        # Nested session: ignore stale IPC sockets from a prior crashed run.
-        rm -f "${XDG_RUNTIME_DIR:-/tmp}/metis/compositor.sock" \
-              "${XDG_RUNTIME_DIR:-/tmp}/metis/compositor-events.sock" 2>/dev/null || true
+        # The compositor replaces stale IPC sockets itself and refuses to run
+        # beside a live one, so never unlink them from here.
     elif [[ -S "${XDG_RUNTIME_DIR:-/tmp}/metis/compositor.sock" ]]; then
         log "Compositor IPC: connected"
     elif [[ "$SESSION" -eq 0 ]]; then

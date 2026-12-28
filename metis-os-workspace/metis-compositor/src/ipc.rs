@@ -8,24 +8,29 @@ use crate::ipc_dispatch::resolve_ipc_caps;
 use crate::state::MetisState;
 
 pub fn init_ipc(state: &mut MetisState) -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = metis_protocol::ensure_runtime_dir()?;
+    metis_protocol::ensure_runtime_dir()?;
     let socket_path = metis_protocol::ipc_socket_path();
-    if socket_path.exists() {
-        let _ = std::fs::remove_file(&socket_path);
-    }
-    let _ = runtime;
-
-    let listener = std::os::unix::net::UnixListener::bind(&socket_path)?;
-    metis_protocol::set_mode(&socket_path, 0o600)?;
-    listener.set_nonblocking(true)?;
-    state.ipc_listener = Some(listener);
-
+    state.ipc_listener = Some(crate::ipc_socket::bind_private(&socket_path)?);
     state.events_listener = Some(init_events_listener(&state.event_bus)?);
+    state.ipc_socket_guard = Some(crate::ipc_socket::SocketGuard::new(
+        socket_path,
+        metis_protocol::events_socket_path(),
+    )?);
 
     Ok(())
 }
 
 pub fn drain_ipc(state: &mut MetisState) {
+    if let Some(guard) = state.ipc_socket_guard.as_mut() {
+        let (command, events) = guard.check(Instant::now());
+        if command.is_some() {
+            state.ipc_listener = command;
+        }
+        if events.is_some() {
+            state.events_listener = events;
+        }
+    }
+
     if let Some(ref listener) = state.events_listener {
         accept_event_subscribers(
             listener,

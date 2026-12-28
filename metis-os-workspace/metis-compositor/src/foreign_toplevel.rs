@@ -70,6 +70,10 @@ impl MetisState {
         id: u32,
         handle: Option<ForeignToplevelHandle>,
     ) {
+        if self.image_capture.stop_window(id) {
+            self.night_light_commit.increment();
+            self.schedule_redraw();
+        }
         self.foreign_mgmt_close(id);
         self.foreign_toplevel_close(handle);
     }

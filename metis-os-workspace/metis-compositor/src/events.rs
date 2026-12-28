@@ -76,12 +76,7 @@ pub fn init_events_listener(
 ) -> Result<std::os::unix::net::UnixListener, std::io::Error> {
     let _ = metis_protocol::ensure_runtime_dir()?;
     let path = metis_protocol::events_socket_path();
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    let listener = std::os::unix::net::UnixListener::bind(&path)?;
-    metis_protocol::set_mode(&path, 0o600)?;
-    listener.set_nonblocking(true)?;
+    let listener = crate::ipc_socket::bind_private(&path)?;
     tracing::info!(path = ?path, "compositor event socket ready");
     let _ = bus;
     Ok(listener)

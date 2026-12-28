@@ -31,6 +31,7 @@ enum PwCommand {
     },
     PushFrame {
         node_id: u32,
+        size: (u32, u32),
         pixels: Vec<u8>,
     },
     PushDmabufFrame {
@@ -68,6 +69,8 @@ struct StreamSlot {
     stream: pw::stream::StreamRc,
     _listener: pw::stream::StreamListener<StreamUserData>,
     shared: Arc<StreamSharedState>,
+    /// Size currently offered to consumers.
+    offered: (u32, u32),
 }
 
 struct PendingStream {
@@ -120,9 +123,20 @@ impl PipeWireHub {
             .map_err(PortalError::Failed)
     }
 
-    pub fn push_frame(&self, node_id: u32, pixels: Vec<u8>) -> Result<(), PortalError> {
+    /// Queue a tightly packed BGRx frame. A new size renegotiates the stream.
+    pub fn push_frame(
+        &self,
+        node_id: u32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Result<(), PortalError> {
         self.cmd_tx
-            .send(PwCommand::PushFrame { node_id, pixels })
+            .send(PwCommand::PushFrame {
+                node_id,
+                size: (width, height),
+                pixels,
+            })
             .map_err(|err| PortalError::Failed(format!("pipewire push send: {err}")))
     }
 
@@ -202,8 +216,28 @@ fn pipewire_thread_main(cmd_rx: Receiver<PwCommand>) {
                         let _ = reply.send(Err(err));
                     }
                 },
-                PwCommand::PushFrame { node_id, pixels } => {
-                    if let Some(slot) = streams.get(&node_id) {
+                PwCommand::PushFrame {
+                    node_id,
+                    size,
+                    pixels,
+                } => {
+                    if let Some(slot) = streams.get_mut(&node_id) {
+                        if slot.offered != size && size.0 > 0 && size.1 > 0 {
+                            match renegotiate_size(&slot.stream, size.0, size.1) {
+                                Ok(()) => {
+                                    slot.offered = size;
+                                    tracing::info!(
+                                        node_id,
+                                        width = size.0,
+                                        height = size.1,
+                                        "pipewire screencast resized"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, node_id, "pipewire resize failed");
+                                }
+                            }
+                        }
                         slot.shared.use_dmabuf.store(false, Ordering::Release);
                         slot.shared
                             .dmabuf
@@ -493,7 +527,23 @@ fn create_video_stream(
         stream,
         _listener: listener,
         shared,
+        offered: (width, height),
     })
+}
+
+/// Offer a new frame size; consumers renegotiate format and buffers.
+fn renegotiate_size(stream: &pw::stream::Stream, width: u32, height: u32) -> Result<(), String> {
+    let format_pods = build_enum_formats(width, height)?;
+    let mut params: Vec<&Pod> = format_pods
+        .iter()
+        .filter_map(|bytes| Pod::from_bytes(bytes))
+        .collect();
+    if params.is_empty() {
+        return Err("invalid pipewire format pod".into());
+    }
+    stream
+        .update_params(&mut params)
+        .map_err(|err| format!("pipewire update_params: {err}"))
 }
 
 /// Allocate a memfd-backed plane for each PipeWire buffer (required by gnome-remote-desktop).
@@ -644,7 +694,8 @@ unsafe fn fill_screencast_frame(
             std::slice::from_raw_parts_mut(d.data as *mut u8, needed.min(d.maxsize as usize));
 
         let frame = state.frame.lock().unwrap_or_else(|e| e.into_inner());
-        if frame.is_empty() || frame.iter().all(|&b| b == 0) {
+        // A size mismatch means a resize is still being negotiated.
+        if frame.is_empty() || frame.len() != needed || frame.iter().all(|&b| b == 0) {
             if !d.chunk.is_null() {
                 (*d.chunk).offset = 0;
                 (*d.chunk).stride = stride;

@@ -352,6 +352,9 @@ backend follow-up; portal dmabuf zero-copy already landed for ScreenCast apps).
 - Nesting (`run-metis.sh` without `--drm`) is the **safe try path** and for
   day-to-day development — it does not take over your host session. Do **not**
   use nested mode to validate remote desktop / ScreenCast (those need DRM).
+- One `metis-compositor` runs per user. A second one exits with an error and
+  leaves the live `$XDG_RUNTIME_DIR/metis/compositor.sock` alone;
+  `metis-compositor --help` lists the accepted flags.
 
 ### Portal stack (standalone session)
 
@@ -367,8 +370,12 @@ sudo apt install -y xdg-desktop-portal xdg-desktop-portal-gtk
 `metis.portal` / `metis-portals.conf` under `/usr/share/xdg-desktop-portal/`.
 The compositor starts `metis-portal` before `xdg-desktop-portal` on DRM boot.
 
-xdg Screenshot / ScreenCast requests show a Metis Allow/Deny dialog (session
-remembered per app). For headless CI set `METIS_PORTAL_AUTO_APPROVE=1`.
+xdg Screenshot and monitor-only ScreenCast requests show a Metis Allow/Deny
+dialog (session remembered per app). ScreenCast requests that allow windows
+open a source picker every time; windows are captured through
+`ext-foreign-toplevel-image-capture-source-manager-v1` into SHM buffers. For
+headless CI set `METIS_PORTAL_AUTO_APPROVE=1` (the picker then takes the first
+available source).
 `--capture-test` bypasses the dialog (direct compositor capture).
 
 To verify screenshot capture without Flameshot:

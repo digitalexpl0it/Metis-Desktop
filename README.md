@@ -336,7 +336,8 @@ Full walkthrough in the **[User Guide](docs/USER_GUIDE.md)**. The essentials:
   Window mode. **Esc** dismisses without capturing. Third-party apps (Flameshot, etc.)
   use the standard **xdg-desktop-portal Screenshot** API through **`metis-portal`**.
   Screen sharing (OBS, browsers, Discord, remote desktop) uses **ScreenCast** on the
-  same backend (PipeWire / dmabuf when available).
+  same backend (PipeWire / dmabuf when available), for a whole monitor or a
+  single application window.
 - **Flatpak & portals** — Flatpaks are first-class: launcher integration, shared
   portal stack (`metis-portal` + GTK portal), and Gaming → Optimize Flatpak for
   Steam / Lutris / Heroic. See [XDG integrations](#xdg-integrations-daily-driver).

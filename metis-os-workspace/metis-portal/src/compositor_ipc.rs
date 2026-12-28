@@ -19,6 +19,42 @@ pub fn list_outputs() -> Vec<OutputInfo> {
     }
 }
 
+/// Open windows from the compositor. Empty on IPC failure.
+pub fn list_windows() -> Vec<metis_protocol::WindowInfo> {
+    match metis_protocol::send_compositor_command(&CompositorCommand::ListWindows) {
+        Ok(CompositorEvent::WindowList { windows }) => windows,
+        Ok(other) => {
+            tracing::debug!(?other, "ListWindows unexpected reply");
+            Vec::new()
+        }
+        Err(err) => {
+            tracing::debug!(%err, "ListWindows IPC failed");
+            Vec::new()
+        }
+    }
+}
+
+/// Ask the compositor to refresh window thumbnails. Returns `Err` only when
+/// the compositor refuses (session locked).
+pub fn request_window_thumbs(ids: Vec<u32>) -> Result<(), String> {
+    let cmd = CompositorCommand::CaptureWindowThumbs { ids };
+    match metis_protocol::send_compositor_command(&cmd) {
+        Ok(CompositorEvent::Error { message }) => Err(message),
+        Ok(_) => Ok(()),
+        Err(err) => {
+            tracing::debug!(%err, "CaptureWindowThumbs IPC failed");
+            Ok(())
+        }
+    }
+}
+
+/// Where the compositor writes the thumbnail of window `id`.
+pub fn window_thumb_path(id: u32) -> std::path::PathBuf {
+    metis_protocol::runtime_dir()
+        .join("thumbs")
+        .join(format!("{id}.png"))
+}
+
 /// Ask the compositor to elevate capture UI. Returns `Err` when the compositor
 /// explicitly rejects (e.g. session locked); transport failures are soft-logged
 /// and treated as `Ok` so nested/dev sessions without a compositor still work.

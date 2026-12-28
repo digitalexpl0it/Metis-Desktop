@@ -1806,20 +1806,32 @@ impl MetisState {
         output: &Output,
         scale: Scale<f64>,
     ) -> Vec<OutputStack> {
-        let mut out = Vec::new();
         let Some(geo) = self.space.output_geometry(output) else {
-            return out;
+            return Vec::new();
         };
         let Some(pointer) = self.seat.get_pointer() else {
-            return out;
+            return Vec::new();
         };
         let loc = pointer.current_location();
         if !geo.to_f64().contains(loc) {
-            return out;
+            return Vec::new();
         }
-        let over_bar = self.metis_bar_ui_hit(loc);
         // Output-local logical pointer position.
-        let local = loc - geo.loc.to_f64();
+        self.build_cursor_elements_at(renderer, loc - geo.loc.to_f64(), scale)
+    }
+
+    /// Pointer elements placed at `local` (logical, relative to the target).
+    pub(crate) fn build_cursor_elements_at(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        local: Point<f64, smithay::utils::Logical>,
+        scale: Scale<f64>,
+    ) -> Vec<OutputStack> {
+        let mut out = Vec::new();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return out;
+        };
+        let over_bar = self.metis_bar_ui_hit(pointer.current_location());
 
         if matches!(self.cursor_status, CursorImageStatus::Hidden) {
             return out;

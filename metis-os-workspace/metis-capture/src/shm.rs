@@ -76,6 +76,17 @@ impl ShmBuffer {
     }
 }
 
+impl Drop for ShmBuffer {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+        self._pool.destroy();
+        // SAFETY: `mmap` is a live mapping of `size` bytes owned by this buffer.
+        unsafe {
+            libc::munmap(self.mmap.cast(), self.size);
+        }
+    }
+}
+
 fn memfd(size: usize) -> Result<OwnedFd, String> {
     let name = b"metis-capture\0";
     let fd = unsafe { libc::memfd_create(name.as_ptr() as *const libc::c_char, 0) };
