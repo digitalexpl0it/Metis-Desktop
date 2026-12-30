@@ -158,6 +158,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- **GitHub CLI can keep a login token in the Metis keyring.** `GetSecret`
+  now returns one Secret Service struct. GitHub CLI stored the token after
+  browser sign-in, then failed to read it back (`no token found`). Chrome and
+  other libsecret clients were already able to read the same items.
 - **Login screen accepts touchpad taps.** cage leaves libinput tap-to-click
   off, so a laptop tap moved the pointer and clicked nothing. The login
   session now loads a small helper that turns tap-to-click, tap-and-drag and

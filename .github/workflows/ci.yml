@@ -55,7 +55,8 @@ jobs:
             libva-dev \
             freerdp3-dev libwinpr3-dev \
             libwebkitgtk-6.0-dev \
-            gettext
+            gettext \
+            dbus
 
       - name: Check support-floor versions
         run: |

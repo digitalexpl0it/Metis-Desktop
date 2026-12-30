@@ -2,7 +2,7 @@
 
 **Status:** accepted  
 **Date:** 2026-10-07  
-**Updated:** 2026-10-21 (Phase 22 §A/§C)  
+**Updated:** 2026-12-29 (`Item.GetSecret` returns one `(oayays)` struct)  
 **Related:** [`metis-secrets`](../../metis-os-workspace/metis-secrets/),
 [`metis-secretsd`](../../metis-os-workspace/metis-secretsd/),
 [UBUNTU_DEV.md](../UBUNTU_DEV.md) (Keyring section)
@@ -19,8 +19,9 @@ session-default Secret Service provider?
 implements `org.freedesktop.secrets` on the user bus.
 
 - **Contract:** freedesktop Secret Service API. Apps (including Metis via
-  `metis-secrets` / `oo7`, and third-party libsecret clients) talk D-Bus — not a
-  Metis-private store.
+  `metis-secrets` / `oo7`, GitHub CLI, and other libsecret / godbus clients)
+  talk D-Bus — not a Metis-private store. `Item.GetSecret` returns one
+  `(oayays)` secret struct.
 - **Default:** a Metis session always starts `metis-secretsd`. Chrome and other
   libsecret clients talk to that provider.
 - **Compatible:** if KeePassXC, KWallet, or pass-secret-service already owns

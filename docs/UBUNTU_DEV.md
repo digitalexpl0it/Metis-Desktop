@@ -170,8 +170,9 @@ To try a real sign-in against an Okta tenant without root, see
 ### Keyring (Secret Service)
 
 Metis **owns the default session provider** (`metis-secretsd`) for
-`org.freedesktop.secrets`. Clients (`metis-secrets` / `oo7`, browsers, etc.) talk
-the standard D-Bus API — not a Metis-private store. Decision:
+`org.freedesktop.secrets`. Clients (`metis-secrets` / `oo7`, browsers, GitHub
+CLI, etc.) talk the standard D-Bus API — not a Metis-private store.
+`Item.GetSecret` returns one `(oayays)` secret struct. Decision:
 [`docs/decisions/secret-service-provider.md`](decisions/secret-service-provider.md).
 
 `metis-session` / `run-metis.sh` start `metis-secretsd`. If KeePassXC, KWallet,
@@ -194,9 +195,9 @@ Users does this). `metis-session` starts OpenSSH `ssh-agent` and sets
 `SSH_ASKPASS=metis-ssh-askpass`; vault SSH keys load on unlock.
 
 **What Metis stores there:** CalDAV passwords, Microsoft 365 refresh tokens,
-Viewer host passwords, portal per-app secrets, and optional SSH private keys
-(`metis-secrets`). Account lists in `calendars.json` / `viewer.json` hold no
-secrets.
+Viewer host passwords, portal per-app secrets, GitHub CLI tokens, and optional
+SSH private keys (`metis-secrets`). Account lists in `calendars.json` /
+`viewer.json` hold no secrets.
 
 ### Phase 4 runtime tools (standalone session)
 

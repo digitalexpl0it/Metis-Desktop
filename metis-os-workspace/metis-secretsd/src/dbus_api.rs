@@ -495,7 +495,7 @@ impl ItemIface {
         Ok(empty_path())
     }
 
-    async fn get_secret(&self, session: OwnedObjectPath) -> fdo::Result<WireSecret> {
+    async fn get_secret(&self, session: OwnedObjectPath) -> fdo::Result<(WireSecret,)> {
         let vault = self.state.vault.lock().await;
         if vault.is_locked() {
             return Err(fdo::Error::AccessDenied("vault is locked".into()));
@@ -503,12 +503,15 @@ impl ItemIface {
         let item = vault
             .get(&self.id)
             .ok_or_else(|| fdo::Error::UnknownObject("item gone".into()))?;
-        Ok(WireSecret {
+        // zbus writes a bare struct return as four body values (`oayays`).
+        // The Secret Service spec, libsecret, and godbus (GitHub CLI) expect
+        // one `(oayays)` struct. A one-element tuple keeps that struct intact.
+        Ok((WireSecret {
             session,
             parameters: Vec::new(),
             value: item.secret.as_bytes().to_vec(),
             content_type: item.content_type.clone(),
-        })
+        },))
     }
 
     async fn set_secret(&self, secret: WireSecret) -> fdo::Result<()> {

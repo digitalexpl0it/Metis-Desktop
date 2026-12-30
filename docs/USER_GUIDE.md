@@ -1280,8 +1280,10 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   `metis-secrets` / oo7 (Metis’s `metis-secretsd` provider by default), not in
   the JSON file. Removing an account also deletes its keyring entries. After
   a greetd sign-in (password or Okta), Metis unlocks its keyring with no extra
-  password prompt. Chrome saved passwords and encrypted bookmarks that lived
-  in a GNOME login keyring are copied into the Metis vault. Nested sessions
+  password prompt. GitHub CLI and other Secret Service clients can store and
+  read tokens from that unlocked keyring. Chrome saved passwords and encrypted
+  bookmarks that lived in a GNOME login keyring are copied into the Metis vault.
+  Nested sessions
   started without the login screen may still ask for the account password.
   Stock libsecret/`oo7` Unlock uses a Secret Service **Prompt** (shell shows
   the same dialog). Changing your login

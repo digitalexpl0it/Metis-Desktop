@@ -3167,6 +3167,8 @@ Opened **2026-12-23**. Full design: ADR
 - [x] **Metis keyring after Okta** — `session pam_metis` writes a login
       ticket; `metis-secretsd` unlocks with a machine-wrapped DEK. GNOME
       login-keyring items are imported. No extra password prompt.
+      `Item.GetSecret` returns one Secret Service struct so GitHub CLI can
+      read a stored token.
 - [ ] **Not in this slice** — provisioning, offline PIN, rate limiter.
       `acct_mgmt` and `close_session` still return `PAM_IGNORE`.
 
