@@ -1389,13 +1389,39 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!(
             "metis-greeter-input-{}-{}",
             std::process::id(),
-            "user-owned.so"
+            "unsafe.so"
         ));
-        fs::write(&tmp, b"not a root library").unwrap();
+        fs::write(&tmp, b"not a trusted library").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o666)).unwrap();
+        }
         assert!(
             !preload_is_safe(&tmp),
-            "a user-owned preload object must be refused"
+            "a group- or other-writable preload object must be refused"
         );
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        // cargo test in CI containers runs as root, so a freshly written temp
+        // file is root-owned. Give it away when we can so the owner check still
+        // runs, and skip that assertion if chown is refused.
+        let owner_is_checked = if crate::euid() == 0 {
+            std::os::unix::fs::chown(&tmp, Some(65534), Some(65534)).is_ok()
+        } else {
+            true
+        };
+        if owner_is_checked {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::symlink_metadata(&tmp).unwrap();
+            if meta.uid() != 0 {
+                assert!(
+                    !preload_is_safe(&tmp),
+                    "a non-root-owned preload object must be refused"
+                );
+            }
+        }
         let _ = fs::remove_file(&tmp);
         let xorg = parse_xorg_keyboard(
             "Option \"XkbLayout\" \"fr\"\nOption \"XkbVariant\" \"oss\"\nOption \"XkbOptions\" \"compose:ralt\"\n",
