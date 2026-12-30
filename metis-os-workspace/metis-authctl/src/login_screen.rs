@@ -361,17 +361,52 @@ fn toml_path(path: &Path) -> Result<&str, AuthctlError> {
         .ok_or_else(|| AuthctlError::Invalid(format!("unusable path {}", path.display())))
 }
 
-/// Cursor, keyboard and log wrapper around cage. greetd starts the greeter
-/// with a minimal environment, and cage 0.2.1 writes coloured logs to the VT.
+/// Cursor, keyboard, touchpad tap and log wrapper around cage. greetd starts
+/// the greeter with a minimal environment, and cage 0.2.1 writes coloured logs
+/// to the VT and never turns libinput tap-to-click on.
 pub fn command_is_current(cmd: &str) -> bool {
     let logs =
         metis_config::find_system_binary("systemd-cat").is_none() || cmd.contains("systemd-cat");
-    let env = metis_config::find_system_binary("env").is_none()
+    let env_bin = metis_config::find_system_binary("env");
+    let env = env_bin.is_none()
         || (cmd.contains("XCURSOR_THEME=Adwaita")
             && cmd.contains("XCURSOR_SIZE=24")
             && cmd.contains("WLR_NO_HARDWARE_CURSORS=1")
             && cmd.contains("XKB_DEFAULT_LAYOUT="));
-    cmd.contains("metis-greeter") && env && logs
+    let tap = env_bin.is_none()
+        || greeter_input_preload().is_none_or(|path| {
+            path.to_str()
+                .is_some_and(|lib| cmd.contains(&format!("LD_PRELOAD={lib}")))
+        });
+    cmd.contains("metis-greeter") && env && logs && tap
+}
+
+/// Login-screen helper library file name.
+const GREETER_INPUT_LIB: &str = "libmetis-greeter-input.so";
+
+/// Directories that may hold [`GREETER_INPUT_LIB`], from-source first.
+const GREETER_INPUT_DIRS: &[&str] = &[
+    "/usr/local/lib/metis",
+    "/usr/lib/metis",
+    "/usr/lib/x86_64-linux-gnu/metis",
+    "/run/current-system/sw/lib/metis",
+];
+
+/// Root-owned helper that enables touchpad taps for cage, if it is installed.
+fn greeter_input_preload() -> Option<PathBuf> {
+    GREETER_INPUT_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(GREETER_INPUT_LIB))
+        .find(|path| preload_is_safe(path))
+}
+
+/// A preload object must be a root-owned regular file that others cannot write.
+fn preload_is_safe(path: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    meta.is_file() && meta.uid() == 0 && meta.permissions().mode() & 0o022 == 0
 }
 
 /// Keyboard settings cage reads at start (`XKB_DEFAULT_*`).
@@ -505,6 +540,9 @@ fn greetd_command(cage: &str, greeter: &str) -> Result<String, AuthctlError> {
         if !xkb.options.is_empty() {
             parts.push(format!("XKB_DEFAULT_OPTIONS={}", xkb.options));
         }
+        if let Some(preload) = greeter_input_preload() {
+            parts.push(format!("LD_PRELOAD={}", toml_path(&preload)?));
+        }
     }
     parts.push(cage.to_string());
     parts.push("-s".into());
@@ -561,6 +599,7 @@ pub fn render_config(
          # cage is a single-window kiosk compositor; -s keeps Ctrl+Alt+F<n> VT\n\
          # switching for a rescue console login. systemd-cat keeps cage and\n\
          # xkbcomp output off the VT; the cursor env stops a huge pointer.\n\
+         # LD_PRELOAD turns on touchpad tap-to-click; cage leaves it off.\n\
          command = \"{command}\"\n\
          user = \"{user}\"\n\
          \n\
@@ -1312,6 +1351,9 @@ mod tests {
         assert!(ok.contains("XCURSOR_SIZE=24"));
         assert!(ok.contains("WLR_NO_HARDWARE_CURSORS=1"));
         assert!(ok.contains("XKB_DEFAULT_LAYOUT="));
+        if let Some(preload) = greeter_input_preload() {
+            assert!(ok.contains(&format!("LD_PRELOAD={}", preload.display())));
+        }
         assert!(command_is_current(
             ok.lines()
                 .find_map(|line| line.strip_prefix("command = \""))
@@ -1341,6 +1383,20 @@ mod tests {
         assert!(!command_is_current(
             "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 cage -s -- metis-greeter"
         ));
+        assert!(!preload_is_safe(Path::new(
+            "/no/such/libmetis-greeter-input.so"
+        )));
+        let tmp = std::env::temp_dir().join(format!(
+            "metis-greeter-input-{}-{}",
+            std::process::id(),
+            "user-owned.so"
+        ));
+        fs::write(&tmp, b"not a root library").unwrap();
+        assert!(
+            !preload_is_safe(&tmp),
+            "a user-owned preload object must be refused"
+        );
+        let _ = fs::remove_file(&tmp);
         let xorg = parse_xorg_keyboard(
             "Option \"XkbLayout\" \"fr\"\nOption \"XkbVariant\" \"oss\"\nOption \"XkbOptions\" \"compose:ralt\"\n",
         );

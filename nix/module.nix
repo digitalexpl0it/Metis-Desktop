@@ -73,6 +73,11 @@ in
     # Greeter session entry (needs passthru.providedSessions in the package).
     services.displayManager.sessionPackages = [ cfg.package ];
 
+    # greetd sources /etc/profile on each greeter start. Load the tap helper
+    # even when the cached greetd command does not yet include LD_PRELOAD.
+    environment.etc."profile.d/metis-greeter-input.sh".source =
+      "${cfg.package}/share/metis/metis-greeter-input.sh";
+
     xdg.portal = {
       enable = true;
       extraPortals = [

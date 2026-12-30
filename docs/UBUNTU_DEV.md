@@ -529,6 +529,10 @@ This installs:
 - `pam_metis.so` in the distro PAM module directory
   (`/usr/lib/x86_64-linux-gnu/security/` on Ubuntu) so Settings can enable
   organisation sign-in
+- `/usr/local/lib/metis/libmetis-greeter-input.so` — enables touchpad
+  tap-to-click for the cage login screen
+- `/etc/profile.d/metis-greeter-input.sh` — loads that helper on the next
+  login screen even when greetd is still running an older command
 
 Log out and choose **Metis** at the login screen. The display manager hands the
 session its own VT + seat, so libseat takes DRM master cleanly and exiting drops

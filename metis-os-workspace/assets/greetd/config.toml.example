@@ -13,6 +13,10 @@ vt = 1
 # The cursor env keeps the pointer at the normal 24 px size under cage 0.2.1.
 # XKB_DEFAULT_* follows the system keyboard layout; login-screen setup writes
 # the live values from /etc/default/keyboard.
+# LD_PRELOAD points at libmetis-greeter-input.so so touchpad taps click;
+# cage 0.2.1 leaves tap-to-click off. login-screen setup fills the live path.
+# /etc/profile.d/metis-greeter-input.sh also loads the helper on each greeter
+# start, because greetd keeps the command it read when the daemon started.
 command = "systemd-cat -t metis-greeter env XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 WLR_NO_HARDWARE_CURSORS=1 XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_LAYOUT=us cage -s -- metis-greeter"
 user = "greeter"
 

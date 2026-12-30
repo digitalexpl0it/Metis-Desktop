@@ -47,7 +47,7 @@ quick-xml = "0.42"
 url = "2.5.8"
 oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
-zbus = { version = "6.9", default-features = false, features = ["tokio"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 sysinfo = "0.39"
 nix = { version = "0.31", features = ["signal", "user"] }

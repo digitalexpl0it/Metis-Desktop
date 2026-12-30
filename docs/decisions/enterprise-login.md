@@ -243,6 +243,16 @@ Other requirements:
   methods stay visible until a cached login exists.
 - Pointer clicks reach **Sign in** / **Sign in with Okta**; the Okta page
   loading spinner does not take those clicks.
+- Touchpad: cage 0.2.1 never enables libinput tap-to-click (the libinput
+  default is off). greetd starts cage with `LD_PRELOAD` of
+  `libmetis-greeter-input.so`, which turns tap-to-click, tap-and-drag and
+  disable-while-typing on when a touchpad appears. The helper is installed
+  at `/usr/lib/metis/` (packages) or `/usr/local/lib/metis/` (from source)
+  and is loaded only when the file is root-owned and not group- or
+  other-writable. greetd reads `config.toml` once at daemon start, so
+  `/etc/profile.d/metis-greeter-input.sh` also prepends the helper when
+  `GREETD_SOCK` is set. That covers the next login screen after an upgrade
+  without restarting greetd.
 - Multi-monitor: card on the primary output, wallpaper on all.
 
 ### Web view hardening (WebKitGTK 6, `webkit6` crate)
@@ -536,8 +546,9 @@ config management use the same code path:
   `display-manager.service` alias) and the remembered previous DM. `install`
   installs the missing distro packages (`apt-get` / `pacman`; refused on
   NixOS). `setup` writes `/etc/greetd/config.toml`
-  (`systemd-cat` + cursor env + `cage -s -- metis-greeter`, the distro's
-  greeter user, `service = "metis-greeter"`, existing `vt` kept) plus
+  (`systemd-cat` + cursor env + touchpad `LD_PRELOAD` + `cage -s --
+  metis-greeter`, the distro's greeter user, `service = "metis-greeter"`,
+  existing `vt` kept) plus
   `auth.json` and the stack through
   the same backup / rollback apply. `on` records the current DM in
   `/var/lib/metis/login-screen.json`, disables it and `enable --force`s

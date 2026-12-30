@@ -38,7 +38,12 @@ The module enables:
 
 - the greeter session entry (`services.displayManager.sessionPackages`)
 - `metis-greeter` in the package (`$out/bin/metis-greeter`); greetd itself is
-  still host config, and enabling Metis does not switch the display manager
+  still host config, and enabling Metis does not switch the display manager.
+  The package also ships `$out/lib/metis/libmetis-greeter-input.so`. Point
+  greetd at cage with `LD_PRELOAD` of that library (or the system-profile
+  path) so touchpad taps click; cage leaves tap-to-click off. The NixOS
+  module also installs `/etc/profile.d/metis-greeter-input.sh`, which loads
+  the helper on every greetd login-screen start.
 - the Metis xdg-desktop-portal backend plus `xdg-desktop-portal-gtk`
 - PolicyKit
 - a `metis` PAM service, used by the lock screen and Metis Remote login

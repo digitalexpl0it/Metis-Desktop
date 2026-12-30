@@ -32,10 +32,10 @@ thiserror = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-zbus = { version = "6.9", default-features = false, features = ["tokio"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 metis-secrets = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-zbus = { version = "6.9", default-features = false, features = ["tokio"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio"] }

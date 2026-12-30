@@ -141,6 +141,20 @@ for bin in metis-compositor metis-shell metis-settings metis-portal metis-remote
 done
 install -Dm755 "$rel/metis-polkit-agent" "$STAGE/usr/libexec/metis-polkit-agent"
 
+# cage 0.2.1 never enables libinput tap-to-click. greetd starts cage with
+# LD_PRELOAD pointing at this helper so laptop taps reach the login screen.
+# greetd also sources /etc/profile on every greeter start, so the profile.d
+# snippet loads the helper even when greetd is still running the command it
+# read at daemon startup.
+greeter_input_so="$rel/libmetis-greeter-input.so"
+"$SCRIPT_DIR/build-greeter-input.sh" "$greeter_input_so"
+install -Dm755 "$greeter_input_so" \
+  "$STAGE/$PREFIX_LIBDIR/metis/libmetis-greeter-input.so"
+install -Dm644 "$ASSETS_DIR/profile.d/metis-greeter-input.sh" \
+  "$STAGE/etc/profile.d/metis-greeter-input.sh"
+install -Dm644 "$ASSETS_DIR/profile.d/metis-greeter-input.sh" \
+  "$STAGE/usr/share/metis/metis-greeter-input.sh"
+
 # pam_metis: the Okta/OIDC PAM module (Phase 27). Lives in the distro's PAM
 # module directory ($PREFIX_LIBDIR/security: usr/lib/x86_64-linux-gnu/security
 # on Debian/Ubuntu, usr/lib/security on Arch). Nothing in /etc/pam.d uses it

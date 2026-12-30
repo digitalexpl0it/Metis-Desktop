@@ -392,6 +392,22 @@ if [[ "$DO_INSTALL_SESSION" -eq 1 ]]; then
     if [[ -x "$REL/metis-greeter" ]]; then
         $SUDO install -Dm755 "$REL/metis-greeter" "$BIN_DST/metis-greeter"
     fi
+    # cage leaves libinput tap-to-click off; greetd loads this helper into cage.
+    GREETER_INPUT_SO="$REL/libmetis-greeter-input.so"
+    if ! "$WORKSPACE/scripts/build-greeter-input.sh" "$GREETER_INPUT_SO"; then
+        echo "ERROR: cannot build the login-screen touchpad helper." >&2
+        exit 1
+    fi
+    if [[ "$BIN_DST" == /usr/local/bin ]]; then
+        GREETER_INPUT_DST=/usr/local/lib/metis/libmetis-greeter-input.so
+    else
+        GREETER_INPUT_DST=/usr/lib/metis/libmetis-greeter-input.so
+    fi
+    $SUDO install -Dm755 "$GREETER_INPUT_SO" "$GREETER_INPUT_DST"
+    $SUDO install -Dm644 "$WORKSPACE/assets/profile.d/metis-greeter-input.sh" \
+        /etc/profile.d/metis-greeter-input.sh
+    $SUDO install -Dm644 "$WORKSPACE/assets/profile.d/metis-greeter-input.sh" \
+        /usr/local/share/metis/metis-greeter-input.sh
     # pam_metis.so must live in the distro PAM module directory. Without it,
     # Settings cannot enable local + organisation sign-in.
     if [[ -f "$REL/libpam_metis.so" ]]; then

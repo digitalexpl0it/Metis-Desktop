@@ -3084,6 +3084,11 @@ Opened **2026-12-23**. Full design: ADR
       `login-screen setup` copies the system keyboard layout into cage's
       `XKB_DEFAULT_*` environment. Packages ship a polkit rule so Suspend /
       Restart / Power off work for the greetd user.
+      cage leaves libinput tap-to-click off; greetd loads
+      `libmetis-greeter-input.so` so laptop taps click on the login screen.
+      `/etc/profile.d/metis-greeter-input.sh` loads that helper on the next
+      login screen even when greetd is still running the command it read at
+      startup.
       A **Session** list starts another installed desktop (Wayland or Xorg)
       when more than one session is present, and remembers the last choice.
       Organisation sign-in stays on the Metis session; other desktops use

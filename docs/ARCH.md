@@ -166,7 +166,12 @@ broken greeter means no graphical login.
 
    A from-source tree can still build the greeter with
    `cargo build --release -p metis-greeter` and install it to
-   `/usr/local/bin/metis-greeter`.
+   `/usr/local/bin/metis-greeter`. Also install
+   `libmetis-greeter-input.so` (`scripts/build-greeter-input.sh`) and
+   `/etc/profile.d/metis-greeter-input.sh` so touchpad taps click.
+   `login-screen setup` adds the helper to the greetd command; the profile
+   snippet loads it on the next login screen even if greetd is still
+   running the command it read at startup.
 3. Preview it from a TTY first (Ctrl+Alt+F3, log in). Demo mode doesn't
    talk to greetd: any user with the password `demo` "signs in", which just
    exits the greeter (and cage), so nothing is started:

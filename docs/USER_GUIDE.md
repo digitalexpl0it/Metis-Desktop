@@ -1213,7 +1213,8 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   **Set up…** (writes `/etc/greetd/config.toml` with a backup and points greetd
   at the Metis sign-in settings), and **Preview** opens the login screen in
   demo mode. Setup also copies this computer's keyboard
-  layout into the login command so typing at the greeter matches the desktop.
+  layout into the login command so typing at the greeter matches the desktop,
+  and loads the touchpad helper so taps click.
   A package update, or `run-metis.sh --install-session`, refreshes that
   command and the managed sign-in stack on a machine that already uses the
   Metis login screen. **Set up…** is for the first setup.
@@ -1232,7 +1233,11 @@ Search on Home filters category tiles and lists matching pages. Deep-link with
   pointer is the normal 24 px Adwaita
   cursor, including while the user list is open and over the Okta page.
   The page's own cursor is hidden so only that pointer is shown.
-  **Sign in** and **Sign in with Okta** accept a mouse click or Enter.
+  **Sign in** and **Sign in with Okta** accept a mouse click, a touchpad tap,
+  a clickpad press, or Enter. The login screen turns tap-to-click on even
+  when the desktop later uses a different touchpad setting. After a package
+  update that adds the helper, log out once: greetd sources `/etc/profile`
+  on every login-screen start, so taps work without waiting for a reboot.
   Top-right **Network** and **Bluetooth** menus join Wi-Fi or Ethernet and
   turn Bluetooth off and on. The Network menu shows **Connected to** the
   current Wi-Fi name; click another name once to enter its password. If a

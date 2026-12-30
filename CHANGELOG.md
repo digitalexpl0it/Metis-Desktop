@@ -5,29 +5,15 @@ All notable changes to Metis are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-
-### Added
-
-- **Share a single application window.** Zoom, browsers, OBS and other
-  ScreenCast apps can now share one window instead of a whole monitor. A
-  picker lists screens and open applications, and the stream follows the
-  window as it is resized and ends when it closes.
-
-### Fixed
-
-- **Apps keep launching after a stray `metis-compositor` run.**
-  `metis-compositor --help` and `--version` now print and exit, unknown
-  arguments are rejected, and a second compositor for the same user is
-  refused. The running compositor also re-creates its IPC sockets if they
-  are deleted.
-- **Screen sharing keeps streaming after the first frame.** The portal now
-  releases each capture frame before requesting the next one.
-
-## [0.1.0.37] - 2026-12-27
+## [0.1.0.37] - 2026-12-29
 
 ### Security
 
+- **D-Bus services reject abusive or invalid messages.** `zbus` is updated
+  to 6.11.0 ([RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740)).
+  A peer could previously make a service use a large amount of memory, drop
+  its bus connection, or panic. The shell, portal, Settings, PolicyKit
+  agent, keyring, Viewer, and native RDP host pick up the fix.
 - **D-Bus connections stay up after an unknown header field.** `zbus` is
   updated to 6.9.0 ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)).
   Older 6.x stopped reading the bus when a message carried a header field
@@ -37,6 +23,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- **Share a single application window.** Zoom, browsers, OBS and other
+  ScreenCast apps can now share one window instead of a whole monitor. A
+  picker lists screens and open applications, and the stream follows the
+  window as it is resized and ends when it closes.
 - **Login-screen upgrades refresh themselves.** Installing or updating the
   Ubuntu `.deb`, an Arch package, or `run-metis.sh --install-session` runs
   `metis-authctl upgrade`. If greetd already starts `metis-greeter`, the
@@ -168,6 +158,19 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- **Login screen accepts touchpad taps.** cage leaves libinput tap-to-click
+  off, so a laptop tap moved the pointer and clicked nothing. The login
+  session now loads a small helper that turns tap-to-click, tap-and-drag and
+  disable-while-typing on. greetd keeps the login command it read at startup,
+  so the helper is also loaded from `/etc/profile.d` on every greeter start.
+  Pressing the pad, a mouse, and Enter still work.
+- **Apps keep launching after a stray `metis-compositor` run.**
+  `metis-compositor --help` and `--version` now print and exit, unknown
+  arguments are rejected, and a second compositor for the same user is
+  refused. The running compositor also re-creates its IPC sockets if they
+  are deleted.
+- **Screen sharing keeps streaming after the first frame.** The portal now
+  releases each capture frame before requesting the next one.
 - **Edge-bar dock icons for apps that already show in the Metis menu.** The
   dock now matches a running window by desktop id, `StartupWMClass`, display
   name, and title (spaces and hyphens count as the same separator), so apps
